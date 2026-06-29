@@ -119,13 +119,34 @@ something runnable.
   bare invocation does not.
 
 ### Step 6 — Minimal REPL
-- Default when no command. State: `projectDir`, `activeSession`, `activeAgent`.
-  REPL commands: `sessions`, `use <n>`, `agent <id>`, `back`, `where`, `help`,
-  `quit`, plus the report commands sharing the same handlers.
+- Entered via `csa -i` / `csa repl` (bare `csa` now lists sessions). State:
+  `projectDir`, `activeSession`, `activeAgent`. REPL commands: `ls`, `use <n>`,
+  `agent <id>`, `back`, `where`, `help`, `quit`, plus the report commands
+  sharing the same handlers.
 - **Tests:** light — handler dispatch; REPL itself verified manually.
 
 **End of Phase 1:** all v0.1 checkboxes (spec §11), `csa` global, real test
 suite, no regressions.
+
+## UX redesign (terminal ergonomics)
+
+Mid-build, reworked the CLI surface for terminal familiarity (the spec's
+`--session`-on-every-command shape was correct but clunky). Decisions:
+
+- **Default to the latest session.** Every per-session command (`loops`,
+  `turns`, `summary`, `context`, …) operates on the newest session with no
+  flag. The common case needs zero flags.
+- **`-s N` selects another session** by the number shown in `csa ls` (1 =
+  newest). `--session` and UUID prefixes still work for power users / scripts.
+  `--latest` kept as a (now-redundant) alias.
+- **`csa` (bare) and `csa ls` list sessions.** `ls` joins `sessions`/`list` as
+  an alias. The interactive REPL moves to `csa -i` / `csa repl` (Step 6).
+- **Listing an empty project is success, not an error** (exit 0, friendly
+  message) — like `ls` in an empty directory. Selection commands still error
+  when there are genuinely no sessions to act on.
+- **Two-tier help:** common commands up top (no flags), advanced flags below.
+
+This keeps every documented capability; it only makes the simple things simple.
 
 ## Phase 2 — v0.2 (after v0.1 ships)
 

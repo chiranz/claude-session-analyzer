@@ -102,11 +102,46 @@ test("unknown agent exits 1 with a spawns hint", () => {
   assert.match(r.stderr, /Unknown agent/);
 });
 
-test("no session selected exits 1", () => {
+test("commands default to the latest session (no -s needed)", () => {
   const dir = makeProjectDir();
   const r = run(["loops"], dir);
-  assert.equal(r.status, 1);
-  assert.match(r.stderr, /No session selected/);
+  assert.equal(r.status, 0);
+  assert.match(r.stdout, /Main agent loops/);
+});
+
+test("-s selects a session by its list number", () => {
+  const dir = makeProjectDir();
+  const r = run(["loops", "-s", "1"], dir);
+  assert.equal(r.status, 0);
+  assert.match(r.stdout, /Main agent loops/);
+});
+
+test("context 5 -s 1 keeps turn positional while -s picks the session", () => {
+  const dir = makeProjectDir();
+  const r = run(["context", "2", "-s", "1"], dir);
+  assert.equal(r.status, 0);
+  assert.match(r.stdout, /Turn: 2/);
+});
+
+test("bare `csa` lists sessions", () => {
+  const dir = makeProjectDir();
+  const r = run([], dir);
+  assert.equal(r.status, 0);
+  assert.match(r.stdout, /Do the thing/);
+});
+
+test("`csa ls` is an alias for sessions", () => {
+  const dir = makeProjectDir();
+  const r = run(["ls"], dir);
+  assert.equal(r.status, 0);
+  assert.match(r.stdout, /Do the thing/);
+});
+
+test("listing an empty project is not an error (exit 0)", () => {
+  const empty = fs.mkdtempSync(path.join(os.tmpdir(), "csa-cli-empty-"));
+  const r = run(["ls"], empty);
+  assert.equal(r.status, 0);
+  assert.match(r.stdout, /No sessions in this project yet/);
 });
 
 // ── a couple of smoke checks for the wired commands ───────────────────────────

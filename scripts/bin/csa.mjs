@@ -20,8 +20,10 @@ import { table, shortTime, shortId, isoSeconds } from "../lib/format/terminal.mj
 // ── tiny arg parser ───────────────────────────────────────────────────────────
 
 /** Split argv into { command, positionals, flags }. Flags take the next token
- *  as a value unless they are known booleans. */
+ *  as a value unless they are known booleans. Short flags expand to long keys. */
 const BOOLEAN_FLAGS = new Set(["--latest", "--json", "--no-pager", "--help", "--full", "--tools", "--include-response"]);
+const SHORT_VALUE = { "-s": "session" }; // -s N  →  flags.session = N
+const SHORT_BOOL = { "-i": "interactive" }; // -i  →  flags.interactive = true
 
 function parseArgs(argv) {
   const flags = {};
@@ -30,11 +32,12 @@ function parseArgs(argv) {
     const tok = argv[i];
     if (tok.startsWith("--")) {
       const key = tok.slice(2);
-      if (BOOLEAN_FLAGS.has(tok)) {
-        flags[key] = true;
-      } else {
-        flags[key] = argv[++i];
-      }
+      if (BOOLEAN_FLAGS.has(tok)) flags[key] = true;
+      else flags[key] = argv[++i];
+    } else if (SHORT_BOOL[tok]) {
+      flags[SHORT_BOOL[tok]] = true;
+    } else if (SHORT_VALUE[tok]) {
+      flags[SHORT_VALUE[tok]] = argv[++i];
     } else {
       positionals.push(tok);
     }
@@ -121,10 +124,13 @@ function failSelection(sel, res) {
   process.exit(1);
 }
 
-/** Resolve project + select a session, or exit 1 with a typed error. */
+/** Resolve project + select a session, or exit 1 with a typed error.
+ *  Defaults to the latest (newest) session when none is named — so the common
+ *  case needs no -s flag. `-s N`/`--session` overrides; UUIDs still work. */
 function mustSelect(flags) {
   const res = mustResolve(flags);
-  const sel = selectSession(res.projectDir, { selector: flags.session, latest: flags.latest });
+  const latest = flags.latest || flags.session === undefined;
+  const sel = selectSession(res.projectDir, { selector: flags.session, latest });
   if (!sel.ok) failSelection(sel, res);
   return { res, session: sel.session };
 }
@@ -171,15 +177,11 @@ function cmdSessions(flags) {
   }
 
   if (sessions.length === 0) {
-    // Distinguish "no sessions at all" from "filter matched nothing" (spec §8.2).
+    // Listing an empty thing is not an error — like `ls` in an empty directory.
     const total = indexSessions(res.projectDir).length;
     if (total === 0) {
-      process.stderr.write(
-        `Error: No sessions in project folder.\n\n` +
-          `  Claude dir: ${tildify(res.projectDir)}\n` +
-          `  Hint: Run Claude Code in this repo first.\n`
-      );
-      process.exit(1);
+      process.stdout.write(`No sessions in this project yet.\n`);
+      return;
     }
     process.stdout.write(`No sessions match your filter (${total} total).\n`);
     return;
@@ -203,7 +205,7 @@ function cmdSessions(flags) {
       align: ["right", "left", "right", "right", "left", "left"],
     }) + "\n"
   );
-  process.stdout.write(`\nUse: csa --session 1 loops\n`);
+  process.stdout.write(`\nPick by the # above:  csa loops -s 2   (or just  csa loops  for the latest)\n`);
 }
 
 function cmdSummary(flags) {
@@ -523,36 +525,33 @@ function cmdExportPrompt(flags, positionals) {
 
 function printUsage() {
   process.stdout.write(
-    `csa — Claude Session Analyzer\n\n` +
-      `Usage: csa [global flags] <command> [args]\n\n` +
-      `Commands:\n` +
-      `  where                 Show how csa resolved the project\n` +
-      `  sessions (list)       List sessions for the resolved project\n` +
-      `  summary               One-screen overview of a session\n` +
-      `  loops                 LLM loop counts (main + sub-agents)\n` +
-      `  turns                 Turn index table (main or sub-agent)\n` +
-      `  spawns                Sub-agent spawn table\n` +
-      `  prompts               User-facing messages (typed + queued)\n` +
-      `  context <turn>        What the model saw before a loop (delta|full)\n` +
-      `  export-prompt <turn>  Full cumulative prompt (stdout; --out to write)\n` +
-      `\nGlobal flags:\n` +
-      `  --project <path>      Project root (default: infer from cwd)\n` +
-      `  --session <id|index>  Select a session (partial UUID or list index)\n` +
-      `  --latest              Use the most recently active session\n` +
-      `  --json                Machine-readable output\n` +
-      `  --help                Show help\n` +
-      `\nsessions flags:\n` +
-      `  --search <text>       Filter by first-prompt text\n` +
-      `  --since <7d|24h|ISO>  Last active within window\n` +
-      `  --limit <n>           Max rows\n` +
-      `\nper-command flags:\n` +
-      `  --agent main|<id>     loops/turns: filter to one agent\n` +
-      `  --tools               turns: do not truncate tool names\n` +
-      `  --full                prompts: no truncation\n` +
-      `  --segment <n>         prompts: only segment N\n` +
+    `csa — Claude Session Analyzer\n` +
+      `Review Claude Code sessions for the project in your current folder.\n\n` +
+      `Common commands (operate on the latest session by default):\n` +
+      `  csa                   List sessions here (same as 'csa ls')\n` +
+      `  csa ls                List sessions, newest first, numbered 1,2,3…\n` +
+      `  csa summary           Overview of the latest session\n` +
+      `  csa loops             How many LLM loops it ran\n` +
+      `  csa turns             Per-turn table (model, stop reason, tools)\n` +
+      `  csa spawns            Sub-agents it launched\n` +
+      `  csa prompts           Your messages to it (typed + queued)\n` +
+      `  csa context <turn>    What the model saw before a turn\n\n` +
+      `Pick a different session with -s and the number from 'csa ls':\n` +
+      `  csa loops -s 3        Loops of session #3\n` +
+      `  csa context 5 -s 3    Turn 5 of session #3\n\n` +
+      `Advanced:\n` +
+      `  export-prompt <turn>  Full cumulative prompt (stdout; --out FILE to write)\n` +
+      `  where                 Show how csa found this project (debug)\n` +
+      `  -s, --session <n|id>  Select session by list number or UUID prefix\n` +
+      `  --project <path>      Use another repo instead of the current folder\n` +
+      `  --agent main|<id>     loops/turns/context: focus one agent\n` +
       `  --mode delta|full     context: delta (default) or full cumulative\n` +
-      `  --out <file>          export-prompt: write to file instead of stdout\n` +
-      `  --include-response    export-prompt: append the assistant reply\n`
+      `  --full / --segment N  prompts: no truncation / only segment N\n` +
+      `  --tools               turns: don't truncate tool names\n` +
+      `  --include-response    export-prompt: append the assistant reply\n` +
+      `  --search / --since / --limit   ls: filter the session list\n` +
+      `  --json                Machine-readable output (for scripts)\n` +
+      `  --help                Show this help\n`
   );
 }
 
@@ -574,6 +573,7 @@ function main() {
         break;
       case "sessions":
       case "list":
+      case "ls":
         cmdSessions(flags);
         break;
       case "summary":
@@ -597,10 +597,18 @@ function main() {
       case "export-prompt":
         cmdExportPrompt(flags, positionals);
         break;
-      case undefined:
-        // REPL lands here later; for now show usage.
-        printUsage();
+      case "repl":
+        // Interactive mode is built in the next step (Step 6).
+        process.stderr.write(`Interactive REPL is coming in the next release. For now, use commands directly, e.g. csa loops.\n`);
         process.exit(1);
+        break;
+      case undefined:
+        if (flags.interactive) {
+          process.stderr.write(`Interactive REPL is coming in the next release. For now, use commands directly, e.g. csa loops.\n`);
+          process.exit(1);
+        }
+        // Bare `csa` lists the folder's sessions — the most common thing.
+        cmdSessions(flags);
         break;
       default:
         process.stderr.write(`Error: Unknown command: ${command}\n\nRun: csa --help\n`);
