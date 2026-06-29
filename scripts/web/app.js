@@ -194,7 +194,7 @@ function renderJump() {
     li.appendChild(main);
     li.onclick = () => {
       const target = document.getElementById("seg-" + seg.segment);
-      if (target) target.scrollIntoView({ behavior: "smooth", block: "start" });
+      if (target) target.scrollIntoView({ block: "start" });
     };
     ul.appendChild(li);
   }
@@ -212,6 +212,18 @@ function renderTopbar() {
     `<span>${esc(state.agent)}</span>` +
     `<span class="sep">·</span>` +
     `<span>${v.summary.combined} loops</span>`;
+
+  const sp = state.spike;
+  if (sp && sp.maxJumpTurn) {
+    crumbs.appendChild(el("span", "sep", "·"));
+    const jump = el("span", "spike-jump", `▲ spike @ loop ${sp.maxJumpTurn} (+${ktok(sp.maxJump)})`);
+    jump.title = "Biggest context jump loop-over-loop — where rot sets in. Click to jump.";
+    jump.onclick = () => {
+      const t = document.getElementById("loop-" + sp.maxJumpTurn);
+      if (t) t.scrollIntoView({ block: "center" });
+    };
+    crumbs.appendChild(jump);
+  }
 
   const tabs = $("#agent-tabs");
   tabs.innerHTML = "";
@@ -231,7 +243,31 @@ function switchAgent(id) {
 
 // ── transcript rendering ──────────────────────────────────────────────────────
 
+/** Find the loop where context grows most loop-over-loop — where rot sets in. */
+function computeSpike(steps) {
+  let prev = null;
+  let maxJump = 0;
+  let maxJumpTurn = null;
+  const deltas = new Map();
+  for (const st of steps) {
+    const c = ctxIn(st.usage);
+    const d = prev == null ? 0 : c - prev;
+    deltas.set(st.turn, d);
+    if (d > maxJump) {
+      maxJump = d;
+      maxJumpTurn = st.turn;
+    }
+    prev = c;
+  }
+  // Ignore trivial wobble; only call out a real jump.
+  if (maxJump < 1500) return { maxJumpTurn: null, maxJump: 0, deltas };
+  return { maxJumpTurn, maxJump, deltas };
+}
+
 function renderSession() {
+  const steps = state.view.transcripts[state.agent] ?? [];
+  state.spike = computeSpike(steps);
+
   renderTopbar();
   renderJump();
 
@@ -239,7 +275,6 @@ function renderSession() {
   stage.innerHTML = "";
   const wrap = el("div", "transcript");
 
-  const steps = state.view.transcripts[state.agent] ?? [];
   const segByTurn = new Map();
   if (state.agent === "main") {
     for (const seg of state.view.segments ?? []) {
@@ -272,6 +307,7 @@ function promptBlock(seg) {
 
 function loopCard(step) {
   const card = el("div", "loop");
+  card.id = "loop-" + step.turn;
 
   const head = el("div", "loop-head clickable");
   head.title = "View the full context the model saw before this loop";
@@ -279,7 +315,16 @@ function loopCard(step) {
   head.appendChild(el("span", "n", "loop " + step.turn));
   if (step.model) head.appendChild(el("span", "meta", step.model));
   if (step.stopReason) head.appendChild(el("span", "meta", "· " + step.stopReason));
+
   const right = el("span", "head-right");
+  const delta = state.spike?.deltas?.get(step.turn) ?? 0;
+  const isSpike = state.spike?.maxJumpTurn === step.turn;
+  if (isSpike) {
+    card.classList.add("spike");
+    right.appendChild(el("span", "spike-badge", `▲ +${ktok(delta)} spike`));
+  } else if (delta >= 4000) {
+    right.appendChild(el("span", "delta-chip", `+${ktok(delta)}`));
+  }
   const ctx = ctxIn(step.usage);
   if (ctx) right.appendChild(el("span", "ctx", ktok(ctx) + " ctx"));
   right.appendChild(el("span", "open-ctx", "context ⛶"));
@@ -490,13 +535,31 @@ function renderContext(data) {
     body.appendChild(note);
   }
 
-  // Proportion bars show which message dominates the context (a rot lens).
+  // Proportion bars show which message dominates the context (a rot lens), and
+  // the single largest one is called out as the biggest contributor.
   const maxChars = Math.max(1, ...data.messages.map((m) => m.chars || 0));
+  const totalChars = data.messages.reduce((a, m) => a + (m.chars || 0), 0) || 1;
+  const biggestIdx = data.messages.findIndex((m) => (m.chars || 0) === maxChars);
 
-  for (const msg of data.messages) {
-    const block = el("div", "ctx-msg " + roleClass(msg));
+  if (data.messages.length && maxChars > 1) {
+    const big = data.messages[biggestIdx];
+    const pct = Math.round((maxChars / totalChars) * 100);
+    const callout = el("div", "ctx-callout");
+    callout.innerHTML =
+      `▲ largest contributor: <b>${esc(roleLabel(big))}</b> — ${bytesLabel(maxChars)} ` +
+      `(${pct}% of this prompt)`;
+    callout.onclick = () => {
+      const node = body.querySelector(".ctx-msg.biggest");
+      if (node) node.scrollIntoView({ block: "center" });
+    };
+    body.appendChild(callout);
+  }
+
+  data.messages.forEach((msg, i) => {
+    const block = el("div", "ctx-msg " + roleClass(msg) + (i === biggestIdx ? " biggest" : ""));
     const head = el("div", "ctx-msg-head");
     head.appendChild(el("span", "ctx-role", roleLabel(msg)));
+    if (i === biggestIdx) head.appendChild(el("span", "biggest-tag", "largest"));
     const metaParts = [];
     if (msg.promptId) metaParts.push("typed");
     if (msg.requestId) metaParts.push(msg.requestId.slice(0, 14));
@@ -512,7 +575,7 @@ function renderContext(data) {
 
     block.appendChild(el("pre", "ctx-pre", msg.text || "(empty)"));
     body.appendChild(block);
-  }
+  });
 
   // The model's actual output for this loop, closing the loop in → out.
   if (data.response && data.response.trim()) {
