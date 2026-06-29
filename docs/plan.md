@@ -1,0 +1,158 @@
+# CSA Implementation Plan
+
+Working plan for implementing the spec in [`spec.md`](./spec.md). This is the
+reference document — update it as steps complete or decisions change.
+
+## Decisions (locked)
+
+- **Scope:** Plan covers v0.1 + v0.2, but build v0.1 first and ship it usable
+  before starting v0.2.
+- **Testing:** `node:test` suite with real fixtures (resolver + parsing have
+  tricky edge cases).
+- **Packaging:** `package.json` + `csa` bin + `npm link` set up up front so
+  `csa` works globally while building.
+
+## Where things stand
+
+`scripts/` holds the two existing files (verified identical to the WETH10
+playground originals):
+
+- **`scripts/claude-session-analyzer.mjs`** (777 lines) — a working CLI, but it
+  takes an **explicit `<session.jsonl>` path** and writes files by default.
+  Commands today: `plan`, `summary`, `loops`, `context`, `export-prompt`.
+- **`scripts/lib/prompt-builder.mjs`** (372 lines) — full-prompt reconstruction
+  from the `parentUuid` graph. Reusable as-is.
+
+The core parsing engine (`indexAgent`, `loadSession`, `discoverSubagents`,
+`findAgentSpawns`, `getContext`, `buildLoopReport`, `segmentMainLoops`) already
+works correctly against real data. **The gap is everything around it**:
+resolving the project folder from cwd, listing/selecting sessions without UUIDs,
+the new commands, terminal-first defaults, and the REPL.
+
+The real `~/.claude/projects/` layout matches the spec exactly — subagent meta
+files, sidechain jsonl, recorded `cwd` per event. This repo is itself a Claude
+project, so it's a built-in test fixture.
+
+**Technical flag:** the spec's `encodeProjectPath` regex `/[/ ~_]/g` does **not**
+handle `.` (dots) in paths. No folder on disk currently has dots, so Claude's
+real behavior can't be confirmed empirically — verify against a dotted path
+during Step 1 rather than guess.
+
+## Target structure (spec §4)
+
+```
+package.json                       # NEW — "csa" bin, npm link
+scripts/
+├── bin/csa.mjs                    # NEW — CLI arg parsing + dispatch + REPL
+├── lib/
+│   ├── project-resolver.mjs       # NEW — §3 resolution + errors
+│   ├── session-index.mjs          # NEW — discover + summarize sessions
+│   ├── session-loader.mjs         # EXTRACT from analyzer (loadSession, indexAgent…)
+│   ├── loop-report.mjs            # EXTRACT (buildLoopReport, segmentMainLoops)
+│   ├── prompt-builder.mjs         # KEEP as-is
+│   └── format/terminal.mjs        # NEW — tables, truncate, pager
+└── claude-session-analyzer.mjs    # SHRINK to thin legacy wrapper → csa
+test/
+├── fixtures/                      # small hand-built JSONL + a real session copy
+└── *.test.mjs                     # node:test
+```
+
+**Design rules (spec §4):** library does work / CLI only prints; stdout =
+output, stderr = errors; exit codes 0/1/2; no file writes except `--out`; pure
+functions taking paths in, data out.
+
+## Phase 1 — v0.1 (must ship)
+
+Sequenced so the tool is usable as early as possible. Each step ends in
+something runnable.
+
+### Step 1 — `project-resolver.mjs` + `csa where` + package.json/bin
+- `encodeProjectPath`, plus resolution order: `--project` → `CSA_PROJECT_DIR` →
+  already-inside-claude-dir → `encode(cwd)` → parent walk → fallback cwd-scan →
+  typed errors (§8.1). Honor `CLAUDE_HOME`.
+- Stand up `package.json` + `bin: { csa }` + `npm link` so `csa where` runs
+  globally now.
+- *Proves folder resolution from any cwd — the headline feature.*
+- **Verify:** Claude's real encoding for `.` (dots) before trusting the regex.
+- **Tests:** encode table (incl. `_`, space, `~`, dot edge case), walk-up,
+  already-in-dir detection, ambiguous-scan error.
+
+### Step 2 — `session-index.mjs` + `csa sessions`
+- Scan `*.jsonl` in project dir; per session derive `firstPrompt`, `mainLoops`
+  (distinct `requestId`), `subAgents` (count `agent-*.meta.json`), `lastActive`,
+  `gitBranch`. Sort by last active.
+- `format/terminal.mjs`: aligned table + 120-char truncation.
+- *Fixes the UUID-confusion problem — the core value prop.*
+- **Tests:** index fields against a fixture session; empty-project error.
+
+### Step 3 — Extract engine into `lib/session-loader.mjs` + `lib/loop-report.mjs`
+- Move `readJsonl`, `indexAgent`, `discoverSubagents`, `findAgentSpawns`,
+  `linkSpawnsToSubagents`, `loadSession`, `getContext`, `getAgentIndex` →
+  `session-loader.mjs`. Move `buildLoopReport`, `segmentMainLoops` →
+  `loop-report.mjs`. No behavior change.
+- `claude-session-analyzer.mjs` becomes a thin wrapper importing from `lib/`.
+- **Tests:** golden loop-report + turn-index against a real copied session —
+  guards the refactor against regression.
+
+### Step 4 — Global flags + session selection + wire `loops`, `summary`, `turns`, `spawns`, `prompts`
+- `bin/csa.mjs` parses global flags `--project`, `--session <id|index>`,
+  `--latest`, `--json`, `--no-pager`. Session selector resolves partial-UUID
+  prefix or list index → jsonl path (priority: `--session` > `--latest` →
+  error, §5).
+- Terminal formatters for each command (`turns`, `spawns`, `prompts` are new
+  printers over existing data; `loops`/`summary` reuse existing logic).
+  `prompts` supports `--full`/`--segment`; `turns` supports `--agent`/`--tools`.
+- **Tests:** selector resolution (prefix, index, not-found, none-selected
+  errors §8.2); `--json` shape for `loops`.
+
+### Step 5 — `context` + flip `export-prompt` to stdout-default
+- `context <turn>` default `--mode delta`, `--mode full`; `--agent`; `--json`.
+- `export-prompt <turn>` prints to stdout by default, writes only with `--out`
+  (inverts current behavior). Keep `--include-response`, `--json`.
+- **Tests:** turn-out-of-range and unknown-agent errors (§8.3); `--out` writes,
+  bare invocation does not.
+
+### Step 6 — Minimal REPL
+- Default when no command. State: `projectDir`, `activeSession`, `activeAgent`.
+  REPL commands: `sessions`, `use <n>`, `agent <id>`, `back`, `where`, `help`,
+  `quit`, plus the report commands sharing the same handlers.
+- **Tests:** light — handler dispatch; REPL itself verified manually.
+
+**End of Phase 1:** all v0.1 checkboxes (spec §11), `csa` global, real test
+suite, no regressions.
+
+## Phase 2 — v0.2 (after v0.1 ships)
+
+- **`memory`** command + `memory show` — list project memory files (link via
+  `originSessionId` where present), paginated content.
+- **`--search`** (filter prompt text) and **`--since`** (`7d`/`24h`/ISO) on
+  `sessions`, plus `--limit`.
+- **Pager** in `format/terminal.mjs` — auto `less -R` when output > 8000 chars /
+  > 40 lines; respects `--no-pager` and `CSA_NO_PAGER`.
+- npm link polish / `csa --help` documenting env overrides (§8.5) and known
+  limitations (§10).
+
+**Out of scope (spec §11):** web UI, SQLite, cross-project search, editing/replay,
+Cursor adapter.
+
+## Risks / things to watch
+
+1. **Dot-in-path encoding** — verify Claude's real encoding before trusting the
+   regex (Step 1).
+2. **Refactor regression** — golden-output tests on a real session before/after
+   extraction (Step 3) are the safety net.
+3. **Timestamp-based segmenting** — `segmentMainLoops` slices turns by timestamp
+   windows; keep existing logic, cover with a fixture that has both typed and
+   queued boundaries.
+4. **Partial-UUID ambiguity** — if a prefix matches 2+ sessions, error clearly
+   rather than pick.
+
+## Progress log
+
+- [x] Step 1 — resolver + `csa where` + package.json/bin (npm-linked; 16 resolver tests pass)
+- [ ] Step 2 — session-index + `csa sessions`
+- [ ] Step 3 — extract engine into lib/
+- [ ] Step 4 — global flags + selection + loops/summary/turns/spawns/prompts
+- [ ] Step 5 — context + export-prompt stdout-default
+- [ ] Step 6 — minimal REPL
+- [ ] Phase 2 — memory, search/since, pager, help polish
