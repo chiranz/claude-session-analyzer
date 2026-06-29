@@ -11,8 +11,10 @@ import os from "node:os";
 import path from "node:path";
 import { resolveProject } from "../lib/project-resolver.mjs";
 import { indexSessions, selectSession, truncate } from "../lib/session-index.mjs";
-import { loadSession, getAgentIndex, extractPrompts } from "../lib/session-loader.mjs";
+import fs from "node:fs";
+import { loadSession, getAgentIndex, getContext, extractPrompts } from "../lib/session-loader.mjs";
 import { buildLoopReport } from "../lib/loop-report.mjs";
+import { formatPromptMarkdown } from "../lib/prompt-builder.mjs";
 import { table, shortTime, shortId, isoSeconds } from "../lib/format/terminal.mjs";
 
 // ── tiny arg parser ───────────────────────────────────────────────────────────
@@ -431,6 +433,94 @@ function cmdPrompts(flags) {
   process.stdout.write(blocks.join("\n\n") + "\n");
 }
 
+/** Shared turn-number parse + getContext error handling for context/export. */
+function loadContext(flags, positionals, mode) {
+  const turnArg = positionals[1];
+  const turn = Number(turnArg);
+  if (turnArg === undefined || !Number.isInteger(turn)) {
+    process.stderr.write(`Error: This command needs a turn number.\n\n  Try: csa --session <id> ${positionals[0]} 1\n`);
+    process.exit(1);
+  }
+  const { session } = mustSelect(flags);
+  const s = loadSession(session.file);
+  const agent = flags.agent ?? "main";
+  const result = getContext(s, turn, agent, mode);
+
+  if (result.error) {
+    if (/Unknown agent/.test(result.error)) {
+      process.stderr.write(
+        `Error: Unknown agent: "${agent}"\n\n` +
+          `  Available: main, ${s.subagents.map((x) => x.agentId).join(", ") || "(none)"}\n` +
+          `  Try: csa --session ${session.sessionId.slice(0, 8)} spawns\n`
+      );
+    } else {
+      process.stderr.write(
+        `Error: Turn ${turn} not found.\n\n` +
+          `  Agent: ${agent}\n` +
+          `  Max turn: ${result.maxTurn}\n` +
+          `  Try: csa --session ${session.sessionId.slice(0, 8)} turns\n`
+      );
+    }
+    process.exit(1);
+  }
+  return { session, result, agent };
+}
+
+function cmdContext(flags, positionals) {
+  const mode = flags.mode ?? "delta";
+  const { result } = loadContext(flags, positionals, mode);
+
+  if (flags.json) {
+    process.stdout.write(JSON.stringify(result, null, 2) + "\n");
+    return;
+  }
+
+  const header =
+    `Agent: ${result.agent} | Turn: ${result.turn} | Model: ${result.model ?? "?"}\n` +
+    `Request: ${result.requestId} | Time: ${result.timestamp}\n`;
+
+  if (mode === "delta") {
+    const out = [header, `\n--- Delta (${result.deltaPrompt.length} new blocks this turn) ---\n`];
+    for (const [i, block] of result.deltaPrompt.entries()) {
+      out.push(`[${i + 1}] role=${block.role}${block.isMeta ? " (meta)" : ""}`);
+      const content = typeof block.content === "string" ? block.content : JSON.stringify(block.content);
+      out.push(content.length > 2000 ? content.slice(0, 2000) + "\n… (truncated; use --mode full or export-prompt)" : content);
+      out.push("");
+    }
+    process.stdout.write(out.join("\n") + "\n");
+    return;
+  }
+
+  // full
+  process.stdout.write(header + "\n");
+  process.stdout.write(formatPromptMarkdown(result.fullPrompt, { includeResponse: false }));
+  if (result.response) {
+    process.stdout.write(`\n\n--- Assistant response (turn ${result.turn}) ---\n\n`);
+    process.stdout.write(result.response.slice(0, 3000));
+    if (result.response.length > 3000) {
+      process.stdout.write("\n… (truncated in terminal; use export-prompt --out for the full file)");
+    }
+    process.stdout.write("\n");
+  }
+}
+
+function cmdExportPrompt(flags, positionals) {
+  const { result } = loadContext(flags, positionals, "full");
+  const includeResponse = !!flags["include-response"];
+
+  const payload = flags.json
+    ? JSON.stringify({ ...result.fullPrompt, response: result.response }, null, 2)
+    : formatPromptMarkdown(result.fullPrompt, { includeResponse });
+
+  if (flags.out) {
+    fs.writeFileSync(flags.out, payload);
+    process.stdout.write(`Wrote ${flags.out}\n`);
+    return;
+  }
+  // MVP default: print to stdout (no silent file writes)
+  process.stdout.write(payload + (payload.endsWith("\n") ? "" : "\n"));
+}
+
 function printUsage() {
   process.stdout.write(
     `csa — Claude Session Analyzer\n\n` +
@@ -443,6 +533,8 @@ function printUsage() {
       `  turns                 Turn index table (main or sub-agent)\n` +
       `  spawns                Sub-agent spawn table\n` +
       `  prompts               User-facing messages (typed + queued)\n` +
+      `  context <turn>        What the model saw before a loop (delta|full)\n` +
+      `  export-prompt <turn>  Full cumulative prompt (stdout; --out to write)\n` +
       `\nGlobal flags:\n` +
       `  --project <path>      Project root (default: infer from cwd)\n` +
       `  --session <id|index>  Select a session (partial UUID or list index)\n` +
@@ -457,7 +549,10 @@ function printUsage() {
       `  --agent main|<id>     loops/turns: filter to one agent\n` +
       `  --tools               turns: do not truncate tool names\n` +
       `  --full                prompts: no truncation\n` +
-      `  --segment <n>         prompts: only segment N\n`
+      `  --segment <n>         prompts: only segment N\n` +
+      `  --mode delta|full     context: delta (default) or full cumulative\n` +
+      `  --out <file>          export-prompt: write to file instead of stdout\n` +
+      `  --include-response    export-prompt: append the assistant reply\n`
   );
 }
 
@@ -495,6 +590,12 @@ function main() {
         break;
       case "prompts":
         cmdPrompts(flags);
+        break;
+      case "context":
+        cmdContext(flags, positionals);
+        break;
+      case "export-prompt":
+        cmdExportPrompt(flags, positionals);
         break;
       case undefined:
         // REPL lands here later; for now show usage.
