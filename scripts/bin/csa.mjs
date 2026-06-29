@@ -23,7 +23,6 @@ import { table, shortTime, shortId, isoSeconds } from "../lib/format/terminal.mj
  *  as a value unless they are known booleans. Short flags expand to long keys. */
 const BOOLEAN_FLAGS = new Set(["--latest", "--json", "--no-pager", "--help", "--full", "--tools", "--include-response"]);
 const SHORT_VALUE = { "-s": "session" }; // -s N  →  flags.session = N
-const SHORT_BOOL = { "-i": "interactive" }; // -i  →  flags.interactive = true
 
 function parseArgs(argv) {
   const flags = {};
@@ -34,8 +33,6 @@ function parseArgs(argv) {
       const key = tok.slice(2);
       if (BOOLEAN_FLAGS.has(tok)) flags[key] = true;
       else flags[key] = argv[++i];
-    } else if (SHORT_BOOL[tok]) {
-      flags[SHORT_BOOL[tok]] = true;
     } else if (SHORT_VALUE[tok]) {
       flags[SHORT_VALUE[tok]] = argv[++i];
     } else {
@@ -125,14 +122,21 @@ function failSelection(sel, res) {
 }
 
 /** Resolve project + select a session, or exit 1 with a typed error.
- *  Defaults to the latest (newest) session when none is named — so the common
- *  case needs no -s flag. `-s N`/`--session` overrides; UUIDs still work. */
+ *  Selection priority: -s/--session  >  CSA_SESSION env (pin)  >  latest.
+ *  So the common case needs no flag, and you can `export CSA_SESSION=3` to pin
+ *  one session for your shell. UUID prefixes work everywhere a number does. */
 function mustSelect(flags) {
   const res = mustResolve(flags);
-  const latest = flags.latest || flags.session === undefined;
-  const sel = selectSession(res.projectDir, { selector: flags.session, latest });
+  const selector = flags.session ?? (process.env.CSA_SESSION || undefined);
+  const latest = flags.latest || selector === undefined;
+  const sel = selectSession(res.projectDir, { selector, latest });
   if (!sel.ok) failSelection(sel, res);
   return { res, session: sel.session };
+}
+
+/** Active agent: --agent  >  CSA_AGENT env (pin)  >  fallback. */
+function agentOf(flags, fallback) {
+  return flags.agent ?? (process.env.CSA_AGENT || undefined) ?? fallback;
 }
 
 // ── commands ──────────────────────────────────────────────────────────────────
@@ -256,7 +260,7 @@ function cmdLoops(flags) {
     return;
   }
 
-  const agent = flags.agent;
+  const agent = agentOf(flags, undefined);
   const lines = [];
 
   if (agent && agent !== "main") {
@@ -321,7 +325,7 @@ function cmdLoops(flags) {
 function cmdTurns(flags) {
   const { session } = mustSelect(flags);
   const s = loadSession(session.file);
-  const agent = flags.agent ?? "main";
+  const agent = agentOf(flags, "main");
   const index = getAgentIndex(s, agent);
   if (!index) {
     process.stderr.write(
@@ -445,7 +449,7 @@ function loadContext(flags, positionals, mode) {
   }
   const { session } = mustSelect(flags);
   const s = loadSession(session.file);
-  const agent = flags.agent ?? "main";
+  const agent = agentOf(flags, "main");
   const result = getContext(s, turn, agent, mode);
 
   if (result.error) {
@@ -551,7 +555,11 @@ function printUsage() {
       `  --include-response    export-prompt: append the assistant reply\n` +
       `  --search / --since / --limit   ls: filter the session list\n` +
       `  --json                Machine-readable output (for scripts)\n` +
-      `  --help                Show this help\n`
+      `  --help                Show this help\n` +
+      `\nEnvironment (pin defaults for your shell):\n` +
+      `  CSA_SESSION=3         Use session #3 unless -s overrides it\n` +
+      `  CSA_AGENT=<id>        Focus a sub-agent unless --agent overrides it\n` +
+      `  CSA_PROJECT_DIR=path  Use this Claude project folder, skip cwd lookup\n`
   );
 }
 
@@ -597,16 +605,7 @@ function main() {
       case "export-prompt":
         cmdExportPrompt(flags, positionals);
         break;
-      case "repl":
-        // Interactive mode is built in the next step (Step 6).
-        process.stderr.write(`Interactive REPL is coming in the next release. For now, use commands directly, e.g. csa loops.\n`);
-        process.exit(1);
-        break;
       case undefined:
-        if (flags.interactive) {
-          process.stderr.write(`Interactive REPL is coming in the next release. For now, use commands directly, e.g. csa loops.\n`);
-          process.exit(1);
-        }
         // Bare `csa` lists the folder's sessions — the most common thing.
         cmdSessions(flags);
         break;

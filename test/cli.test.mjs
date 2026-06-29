@@ -29,16 +29,33 @@ function makeProjectDir() {
 }
 
 /** Run csa; return { status, stdout, stderr } without throwing on non-zero exit. */
-function run(args, projectDir) {
+function run(args, projectDir, extraEnv = {}) {
   try {
     const stdout = execFileSync("node", [BIN, ...args], {
-      env: { ...process.env, CSA_PROJECT_DIR: projectDir, CSA_NO_PAGER: "1" },
+      env: { ...process.env, CSA_PROJECT_DIR: projectDir, CSA_NO_PAGER: "1", CSA_SESSION: "", CSA_AGENT: "", ...extraEnv },
       encoding: "utf8",
     });
     return { status: 0, stdout, stderr: "" };
   } catch (err) {
     return { status: err.status ?? 1, stdout: err.stdout ?? "", stderr: err.stderr ?? "" };
   }
+}
+
+/** A temp project with two distinguishable sessions (older + newer). */
+function makeTwoSessionDir() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "csa-cli2-"));
+  const mk = (id, content, ts) =>
+    fs.writeFileSync(
+      path.join(dir, `${id}.jsonl`),
+      JSON.stringify({ type: "user", promptSource: "typed", cwd: "/repo", message: { content }, timestamp: ts }) +
+        "\n" +
+        JSON.stringify({ type: "assistant", uuid: "a", parentUuid: null, requestId: "r", timestamp: ts,
+          message: { id: "m", stop_reason: "end_turn", content: [{ type: "text", text: "ok" }] } }) +
+        "\n"
+    );
+  mk("00000000-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "older session prompt", "2026-06-01T00:00:00Z");
+  mk("11111111-bbbb-bbbb-bbbb-bbbbbbbbbbbb", "newer session prompt", "2026-06-02T00:00:00Z");
+  return dir;
 }
 
 // ── export-prompt: stdout by default, file only with --out (spec §6.9) ─────────
@@ -160,4 +177,36 @@ test("sessions lists the project's one session", () => {
   assert.equal(r.status, 0);
   assert.match(r.stdout, /Do the thing/);
   assert.match(r.stdout, /12121212/);
+});
+
+// ── CSA_SESSION / CSA_AGENT pinning (replaces the REPL's active-session state) ─
+
+test("CSA_SESSION pins a session for the shell", () => {
+  const dir = makeTwoSessionDir();
+  // #1 is newest by default; pin #2 (the older one) and summary should reflect it.
+  const r = run(["summary"], dir, { CSA_SESSION: "2" });
+  assert.equal(r.status, 0);
+  assert.match(r.stdout, /older session prompt/);
+});
+
+test("-s overrides CSA_SESSION", () => {
+  const dir = makeTwoSessionDir();
+  const r = run(["summary", "-s", "1"], dir, { CSA_SESSION: "2" });
+  assert.equal(r.status, 0);
+  assert.match(r.stdout, /newer session prompt/);
+});
+
+test("no pin and no -s still defaults to latest", () => {
+  const dir = makeTwoSessionDir();
+  const r = run(["summary"], dir);
+  assert.equal(r.status, 0);
+  assert.match(r.stdout, /newer session prompt/);
+});
+
+test("CSA_AGENT focuses an agent for turns (unknown id surfaces as an error)", () => {
+  const dir = makeProjectDir();
+  // No sub-agents in this fixture, so pinning a bogus agent should error like --agent would.
+  const r = run(["turns"], dir, { CSA_AGENT: "ghost" });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /Unknown agent/);
 });

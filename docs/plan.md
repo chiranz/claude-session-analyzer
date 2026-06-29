@@ -118,12 +118,16 @@ something runnable.
 - **Tests:** turn-out-of-range and unknown-agent errors (§8.3); `--out` writes,
   bare invocation does not.
 
-### Step 6 — Minimal REPL
-- Entered via `csa -i` / `csa repl` (bare `csa` now lists sessions). State:
-  `projectDir`, `activeSession`, `activeAgent`. REPL commands: `ls`, `use <n>`,
-  `agent <id>`, `back`, `where`, `help`, `quit`, plus the report commands
-  sharing the same handlers.
-- **Tests:** light — handler dispatch; REPL itself verified manually.
+### Step 6 — ~~Minimal REPL~~ → Dropped; replaced by env pinning
+- **Decision (changed from spec):** the REPL existed only to hold an active
+  session + active agent so you didn't retype `--session`/`--agent`. The UX
+  redesign already removed that friction (latest-default + `-s N`), and the
+  shell is itself a better REPL (history, editing, pipes). Building it would
+  also force refactoring every handler off `process.exit`. Net value was low.
+- **Replacement:** `CSA_SESSION` and `CSA_AGENT` env vars pin a session/agent
+  for the shell — the one real benefit, ~15 lines, composable and testable.
+  Priority: `-s`/`--agent` flag > env pin > latest/main.
+- **Tests:** env pinning, flag-overrides-env, default-when-unset (CLI suite).
 
 **End of Phase 1:** all v0.1 checkboxes (spec §11), `csa` global, real test
 suite, no regressions.
@@ -181,5 +185,6 @@ Cursor adapter.
 - [x] Step 3 — extract engine into lib/session-loader + lib/loop-report; deleted the monolith (proven byte-identical on 3 real sessions; 7 loader tests; 33 total)
 - [x] Step 4 — global flags (--session/--latest) + selector + loops/summary/turns/spawns/prompts wired end-to-end (44 tests; verified against real WETH10 sessions)
 - [x] Step 5 — context (delta default / full) + export-prompt flipped to stdout-default (--out to write); 10 CLI integration tests; 54 total
-- [ ] Step 6 — minimal REPL
-- [ ] Phase 2 — memory, search/since, pager, help polish
+- [x] Step 6 — REPL dropped; replaced by CSA_SESSION/CSA_AGENT env pinning (63 tests)
+- [x] **v0.1 shipped** — all 9 commands, terminal-friendly ergonomics, env pins
+- [ ] Phase 2 — memory, search/since already partly in, pager, help polish
