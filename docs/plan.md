@@ -223,4 +223,13 @@ Cursor adapter.
 - [x] Step 5 — context (delta default / full) + export-prompt flipped to stdout-default (--out to write); 10 CLI integration tests; 54 total
 - [x] Step 6 — REPL dropped; replaced by CSA_SESSION/CSA_AGENT env pinning (63 tests)
 - [x] **v0.1 shipped** — all 9 commands, terminal-friendly ergonomics, env pins
+- [x] `csa serve` — zero-dep web UI (Dark IDE theme) for visual users. A Node
+  `http` server (`lib/serve.mjs`) reuses the existing engine (indexSessions /
+  loadSession / buildLoopReport / extractPrompts) plus a new `lib/transcript.mjs`
+  that pairs each tool CALL with its tool RESULT. Static assets in `scripts/web/`.
+  One scrollable transcript per agent with the typed prompts as anchored blocks;
+  sub-agents are first-class — agent tabs + inline `↳ open sN` spawn links drill
+  in. Verified end-to-end in-browser against a 76-loop / 5-sub-agent session.
+  4 transcript tests added (78 total). (Spec §11 listed Web UI as out-of-scope;
+  pulled in by explicit request.)
 - [ ] Phase 2 — memory, search/since already partly in, pager, help polish

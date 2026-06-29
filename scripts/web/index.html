@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>csa — session viewer</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <div id="app">
+    <aside id="rail">
+      <header id="rail-head">
+        <div class="brand">csa</div>
+        <div class="project" id="project-name">…</div>
+      </header>
+      <nav id="rail-body">
+        <div class="rail-section">
+          <div class="rail-title">Sessions</div>
+          <ul id="session-list" class="list"></ul>
+        </div>
+        <div class="rail-section" id="agents-section" hidden>
+          <div class="rail-title">Agents</div>
+          <ul id="agent-list" class="list"></ul>
+        </div>
+        <div class="rail-section" id="jump-section" hidden>
+          <div class="rail-title">Prompts</div>
+          <ul id="jump-list" class="list"></ul>
+        </div>
+      </nav>
+    </aside>
+
+    <main id="main">
+      <div id="topbar">
+        <div id="crumbs" class="crumbs"></div>
+        <div id="agent-tabs" class="agent-tabs"></div>
+      </div>
+      <div id="stage" class="stage">
+        <div id="empty" class="empty">
+          <div class="empty-art">◆</div>
+          <p>Pick a session on the left.</p>
+        </div>
+      </div>
+    </main>
+  </div>
+  <script src="/app.js"></script>
+</body>
+</html>

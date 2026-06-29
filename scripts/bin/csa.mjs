@@ -15,13 +15,14 @@ import fs from "node:fs";
 import { loadSession, getAgentIndex, resolveAgent, getContext, extractPrompts } from "../lib/session-loader.mjs";
 import { buildLoopReport } from "../lib/loop-report.mjs";
 import { formatPromptMarkdown } from "../lib/prompt-builder.mjs";
+import { serve } from "../lib/serve.mjs";
 import { table, shortTime, isoSeconds, ktok } from "../lib/format/terminal.mjs";
 
 // ── tiny arg parser ───────────────────────────────────────────────────────────
 
 /** Split argv into { command, positionals, flags }. Flags take the next token
  *  as a value unless they are known booleans. Short flags expand to long keys. */
-const BOOLEAN_FLAGS = new Set(["--latest", "--json", "--no-pager", "--help", "--full", "--tools", "--tokens", "--include-response"]);
+const BOOLEAN_FLAGS = new Set(["--latest", "--json", "--no-pager", "--help", "--full", "--tools", "--tokens", "--include-response", "--no-open"]);
 const SHORT_VALUE = { "-s": "session", "-a": "agent" }; // -s N → session, -a s1 → agent
 
 function parseArgs(argv) {
@@ -637,6 +638,30 @@ function cmdExportPrompt(flags, positionals) {
   process.stdout.write(payload + (payload.endsWith("\n") ? "" : "\n"));
 }
 
+async function cmdServe(flags) {
+  const res = mustResolve(flags);
+  const projectName = res.projectPath ? path.basename(res.projectPath) : path.basename(res.projectDir);
+  const port = flags.port !== undefined ? Number(flags.port) : 4500;
+
+  const { url } = await serve({
+    projectDir: res.projectDir,
+    projectName,
+    port: Number.isFinite(port) ? port : 4500,
+    open: !flags["no-open"],
+  });
+
+  process.stdout.write(
+    `csa serve — ${projectName}\n` +
+      `  ${res.sessions} session${res.sessions === 1 ? "" : "s"} · ${tildify(res.projectDir)}\n\n` +
+      `  Open:  ${url}\n` +
+      (flags["no-open"] ? "" : `  (opening in your default browser…)\n`) +
+      `\nPress Ctrl-C to stop.\n`
+  );
+
+  // Hold the process open until interrupted.
+  return new Promise(() => {});
+}
+
 function printUsage() {
   process.stdout.write(
     `csa — Claude Session Analyzer\n` +
@@ -650,7 +675,8 @@ function printUsage() {
       `  csa tree              Session as a tree: main + sub-agents it spawned\n` +
       `  csa spawns            Sub-agents it launched (task given → answer returned)\n` +
       `  csa prompts           Your messages to it (typed + queued)\n` +
-      `  csa context <turn>    What the model saw before a turn + its reply\n\n` +
+      `  csa context <turn>    What the model saw before a turn + its reply\n` +
+      `  csa serve             Open a web UI to click through sessions visually\n\n` +
       `Pick a different session with -s, or drill into a sub-agent with -a:\n` +
       `  csa loops -s 3        Loops of session #3 (number from 'csa ls')\n` +
       `  csa loops -a s1       Drill into sub-agent s1 (handle from 'csa tree'/'spawns')\n` +
@@ -658,6 +684,7 @@ function printUsage() {
       `  csa turns --tokens    Per-loop context size — watch for context rot\n\n` +
       `Advanced:\n` +
       `  export-prompt <turn>  Full cumulative prompt (stdout; --out FILE to write)\n` +
+      `  serve [--port N]      Web UI for this project (--no-open to skip browser)\n` +
       `  where                 Show how csa found this project (debug)\n` +
       `  -s, --session <n|id>  Select session by list number or UUID prefix\n` +
       `  -a, --agent main|s1|<id>  loops/turns/context: focus main or a sub-agent\n` +
@@ -721,6 +748,13 @@ function main() {
         break;
       case "export-prompt":
         cmdExportPrompt(flags, positionals);
+        break;
+      case "serve":
+      case "web":
+        cmdServe(flags).catch((err) => {
+          process.stderr.write(`Error: ${err.message}\n`);
+          process.exit(2);
+        });
         break;
       case undefined:
         // Bare `csa` lists the folder's sessions — the most common thing.
