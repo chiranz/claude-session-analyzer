@@ -8,7 +8,10 @@
  */
 
 import os from "node:os";
+import path from "node:path";
 import { resolveProject } from "../lib/project-resolver.mjs";
+import { indexSessions, truncate } from "../lib/session-index.mjs";
+import { table, shortTime, shortId } from "../lib/format/terminal.mjs";
 
 // ── tiny arg parser ───────────────────────────────────────────────────────────
 
@@ -98,16 +101,71 @@ function cmdWhere(flags) {
   );
 }
 
+function cmdSessions(flags) {
+  const res = mustResolve(flags);
+  const limit = flags.limit !== undefined ? Number(flags.limit) : undefined;
+  const sessions = indexSessions(res.projectDir, {
+    search: flags.search,
+    since: flags.since,
+    limit: Number.isFinite(limit) ? limit : undefined,
+  });
+
+  if (flags.json) {
+    process.stdout.write(JSON.stringify(sessions, null, 2) + "\n");
+    return;
+  }
+
+  if (sessions.length === 0) {
+    // Distinguish "no sessions at all" from "filter matched nothing" (spec §8.2).
+    const total = indexSessions(res.projectDir).length;
+    if (total === 0) {
+      process.stderr.write(
+        `Error: No sessions in project folder.\n\n` +
+          `  Claude dir: ${tildify(res.projectDir)}\n` +
+          `  Hint: Run Claude Code in this repo first.\n`
+      );
+      process.exit(1);
+    }
+    process.stdout.write(`No sessions match your filter (${total} total).\n`);
+    return;
+  }
+
+  const projectName = res.projectPath ? path.basename(res.projectPath) : path.basename(res.projectDir);
+  process.stdout.write(`Project: ${projectName}\n`);
+  process.stdout.write(`Claude dir: ${tildify(res.projectDir)}\n\n`);
+
+  const rows = sessions.map((s, i) => [
+    String(i + 1),
+    shortTime(s.lastActive),
+    String(s.mainLoops),
+    String(s.subAgents),
+    shortId(s.sessionId),
+    truncate(s.firstPrompt ?? "(no typed prompt)", 60),
+  ]);
+
+  process.stdout.write(
+    table(["#", "Last active", "Loops", "Subs", "Session", "First prompt"], rows, {
+      align: ["right", "left", "right", "right", "left", "left"],
+    }) + "\n"
+  );
+  process.stdout.write(`\nUse: csa --session 1 loops\n`);
+}
+
 function printUsage() {
   process.stdout.write(
     `csa — Claude Session Analyzer\n\n` +
       `Usage: csa [global flags] <command> [args]\n\n` +
       `Commands:\n` +
       `  where                 Show how csa resolved the project\n` +
+      `  sessions (list)       List sessions for the resolved project\n` +
       `\nGlobal flags:\n` +
       `  --project <path>      Project root (default: infer from cwd)\n` +
       `  --json                Machine-readable output\n` +
-      `  --help                Show help\n`
+      `  --help                Show help\n` +
+      `\nsessions flags:\n` +
+      `  --search <text>       Filter by first-prompt text\n` +
+      `  --since <7d|24h|ISO>  Last active within window\n` +
+      `  --limit <n>           Max rows\n`
   );
 }
 
@@ -126,6 +184,10 @@ function main() {
     switch (command) {
       case "where":
         cmdWhere(flags);
+        break;
+      case "sessions":
+      case "list":
+        cmdSessions(flags);
         break;
       case undefined:
         // REPL lands here later; for now show usage.

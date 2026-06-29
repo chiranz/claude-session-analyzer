@@ -1,0 +1,63 @@
+/**
+ * Terminal output helpers: column-aligned tables and timestamp formatting.
+ * No business logic — just turns plain data into strings the CLI prints.
+ */
+
+/** Visible width, tolerant of the `…` ellipsis and normal text (no ANSI here). */
+function width(s) {
+  return [...String(s)].length;
+}
+
+/**
+ * Render a fixed-width table.
+ * @param {string[]} headers
+ * @param {Array<Array<string|number>>} rows
+ * @param {{ align?: Array<'left'|'right'> }} [opts]
+ * @returns {string}
+ */
+export function table(headers, rows, opts = {}) {
+  const align = opts.align ?? headers.map(() => "left");
+  const cols = headers.length;
+  const widths = headers.map((h, i) => {
+    let w = width(h);
+    for (const row of rows) w = Math.max(w, width(row[i] ?? ""));
+    return w;
+  });
+
+  const pad = (val, i) => {
+    const s = String(val ?? "");
+    const gap = widths[i] - width(s);
+    if (gap <= 0) return s;
+    return align[i] === "right" ? " ".repeat(gap) + s : s + " ".repeat(gap);
+  };
+
+  const line = (cells) =>
+    cells.map((c, i) => pad(c, i)).join("  ").replace(/\s+$/, "");
+
+  const out = [];
+  out.push(line(headers));
+  out.push(widths.map((w) => "─".repeat(w)).join("  "));
+  for (const row of rows) out.push(line(row.slice(0, cols)));
+  return out.join("\n");
+}
+
+/**
+ * Compact local-time stamp like `Jun 29 05:35` from an ISO timestamp.
+ * Returns "—" for missing/invalid input.
+ */
+export function shortTime(iso) {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "—";
+  const mon = d.toLocaleString("en-US", { month: "short" });
+  const day = String(d.getDate()).padStart(2, " ");
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  return `${mon} ${day} ${hh}:${mm}`;
+}
+
+/** Short session id for display: first 8 chars + ellipsis. */
+export function shortId(sessionId) {
+  if (!sessionId) return "";
+  return sessionId.length > 8 ? `${sessionId.slice(0, 8)}…` : sessionId;
+}

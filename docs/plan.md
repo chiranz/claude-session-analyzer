@@ -150,7 +150,7 @@ Cursor adapter.
 ## Progress log
 
 - [x] Step 1 — resolver + `csa where` + package.json/bin (npm-linked; 16 resolver tests pass)
-- [ ] Step 2 — session-index + `csa sessions`
+- [x] Step 2 — session-index + `csa sessions` (table + --search/--since/--limit/--json; 10 index tests pass)
 - [ ] Step 3 — extract engine into lib/
 - [ ] Step 4 — global flags + selection + loops/summary/turns/spawns/prompts
 - [ ] Step 5 — context + export-prompt stdout-default
