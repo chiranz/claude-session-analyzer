@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { loadSession, getContext } from "../scripts/lib/session-loader.mjs";
+import { loadSession, getContext, extractPrompts } from "../scripts/lib/session-loader.mjs";
 import { buildLoopReport, segmentMainLoops } from "../scripts/lib/loop-report.mjs";
 
 // ── synthetic but realistic session fixture ───────────────────────────────────
@@ -135,4 +135,29 @@ test("getContext errors on out-of-range turn and unknown agent", () => {
 
 test("readJsonl/loadSession throws a located error on a missing file", () => {
   assert.throws(() => loadSession("/nope/missing.jsonl"), /Session not found/);
+});
+
+// ── loops --json report shape (spec §6.4) ─────────────────────────────────────
+
+test("buildLoopReport has the documented JSON shape", () => {
+  const r = buildLoopReport(loadSession(FIXTURE));
+  assert.deepEqual(Object.keys(r).sort(), ["main", "sessionId", "spawns", "subagents", "totals"].sort());
+  assert.deepEqual(Object.keys(r.totals).sort(), ["combined", "main", "subagents"].sort());
+  assert.ok(Array.isArray(r.main.segments));
+  for (const seg of r.main.segments) {
+    assert.ok(["typed", "queued", "start"].includes(seg.kind));
+    assert.equal(typeof seg.loops, "number");
+  }
+});
+
+// ── extractPrompts (spec §6.7) ────────────────────────────────────────────────
+
+test("extractPrompts returns full typed + queued segments in order", () => {
+  const prompts = extractPrompts(FIXTURE);
+  assert.equal(prompts.length, 2);
+  assert.equal(prompts[0].kind, "typed");
+  assert.equal(prompts[0].segment, 1);
+  assert.equal(prompts[0].content, "Audit the contract"); // untruncated
+  assert.equal(prompts[1].kind, "queued");
+  assert.equal(prompts[1].content, "Please also add tests");
 });

@@ -132,6 +132,51 @@ export function indexSessions(projectDir, opts = {}) {
   return sessions;
 }
 
+/**
+ * Select a single session for the report commands (spec §5, §9.5–9.6).
+ *
+ * `selector` (from --session) is either a list index (1-based, plain integer)
+ * or a partial-UUID prefix. A bare integer is treated as an index; a value
+ * containing any non-digit is a prefix. `latest` falls back to the newest.
+ *
+ * @returns {{ ok: true, session, sessions }}
+ *        | {{ ok: false, code, ...detail }}
+ */
+export function selectSession(projectDir, { selector, latest } = {}) {
+  const sessions = indexSessions(projectDir);
+  if (sessions.length === 0) return { ok: false, code: "NO_SESSIONS" };
+
+  if (selector !== undefined && selector !== null && selector !== "") {
+    const value = String(selector);
+    if (/^\d+$/.test(value)) {
+      const idx = Number(value) - 1;
+      if (idx < 0 || idx >= sessions.length) {
+        return { ok: false, code: "INDEX_OUT_OF_RANGE", value, max: sessions.length };
+      }
+      return { ok: true, session: sessions[idx], sessions };
+    }
+    const matches = sessions.filter((s) => s.sessionId.startsWith(value));
+    if (matches.length === 1) return { ok: true, session: matches[0], sessions };
+    if (matches.length === 0) {
+      return {
+        ok: false,
+        code: "NOT_FOUND",
+        value,
+        available: sessions.map((s) => s.sessionId.slice(0, 8)),
+      };
+    }
+    return {
+      ok: false,
+      code: "AMBIGUOUS_SESSION",
+      value,
+      matches: matches.map((s) => s.sessionId.slice(0, 8)),
+    };
+  }
+
+  if (latest) return { ok: true, session: sessions[0], sessions };
+  return { ok: false, code: "NO_SELECTION" };
+}
+
 /** Parse a `--since` window: `7d`, `24h`, or an ISO date. Returns a Date or null. */
 export function parseSince(value, now = new Date()) {
   if (!value) return null;

@@ -285,6 +285,35 @@ export function loadSession(sessionJsonlPath) {
   };
 }
 
+// ── Prompt segments ───────────────────────────────────────────────────────────
+
+/**
+ * All user-facing messages — typed prompts + queued notifications, not tool
+ * results — with FULL (untruncated) content, ordered by timestamp (spec §6.7).
+ * The CLI truncates for display unless --full is passed.
+ */
+export function extractPrompts(sessionJsonlPath) {
+  const events = readJsonl(path.resolve(sessionJsonlPath));
+
+  const typed = events
+    .filter(
+      (e) =>
+        e.type === "user" &&
+        !e.isMeta &&
+        typeof e.message?.content === "string" &&
+        e.promptSource === "typed"
+    )
+    .map((e) => ({ kind: "typed", timestamp: e.timestamp, promptId: e.promptId ?? null, content: e.message.content }));
+
+  const queued = events
+    .filter((e) => e.type === "queue-operation" && e.operation === "enqueue")
+    .map((e) => ({ kind: "queued", timestamp: e.timestamp, promptId: null, content: e.content ?? "" }));
+
+  return [...typed, ...queued]
+    .sort((a, b) => String(a.timestamp ?? "").localeCompare(String(b.timestamp ?? "")))
+    .map((p, i) => ({ segment: i + 1, ...p }));
+}
+
 // ── Context retrieval ─────────────────────────────────────────────────────────
 
 export function getAgentIndex(session, agentLabel) {

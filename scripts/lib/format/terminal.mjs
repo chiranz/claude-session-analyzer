@@ -56,6 +56,13 @@ export function shortTime(iso) {
   return `${mon} ${day} ${hh}:${mm}`;
 }
 
+/** ISO timestamp trimmed to whole seconds: `2026-06-29T05:28:05`. "—" if absent. */
+export function isoSeconds(iso) {
+  if (!iso) return "—";
+  const m = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})/.exec(iso);
+  return m ? m[1] : iso;
+}
+
 /** Short session id for display: first 8 chars + ellipsis. */
 export function shortId(sessionId) {
   if (!sessionId) return "";

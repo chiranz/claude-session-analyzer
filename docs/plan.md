@@ -158,7 +158,7 @@ Cursor adapter.
 - [x] Step 1 — resolver + `csa where` + package.json/bin (npm-linked; 16 resolver tests pass)
 - [x] Step 2 — session-index + `csa sessions` (table + --search/--since/--limit/--json; 10 index tests pass)
 - [x] Step 3 — extract engine into lib/session-loader + lib/loop-report; deleted the monolith (proven byte-identical on 3 real sessions; 7 loader tests; 33 total)
-- [ ] Step 4 — global flags + selection + loops/summary/turns/spawns/prompts
+- [x] Step 4 — global flags (--session/--latest) + selector + loops/summary/turns/spawns/prompts wired end-to-end (44 tests; verified against real WETH10 sessions)
 - [ ] Step 5 — context + export-prompt stdout-default
 - [ ] Step 6 — minimal REPL
 - [ ] Phase 2 — memory, search/since, pager, help polish

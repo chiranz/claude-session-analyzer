@@ -10,8 +10,10 @@
 import os from "node:os";
 import path from "node:path";
 import { resolveProject } from "../lib/project-resolver.mjs";
-import { indexSessions, truncate } from "../lib/session-index.mjs";
-import { table, shortTime, shortId } from "../lib/format/terminal.mjs";
+import { indexSessions, selectSession, truncate } from "../lib/session-index.mjs";
+import { loadSession, getAgentIndex, extractPrompts } from "../lib/session-loader.mjs";
+import { buildLoopReport } from "../lib/loop-report.mjs";
+import { table, shortTime, shortId, isoSeconds } from "../lib/format/terminal.mjs";
 
 // ── tiny arg parser ───────────────────────────────────────────────────────────
 
@@ -72,6 +74,57 @@ function mustResolve(flags) {
   const res = resolveProject({ project: flags.project });
   if (!res.ok) failResolution(res);
   return res;
+}
+
+function failSelection(sel, res) {
+  switch (sel.code) {
+    case "NO_SESSIONS":
+      process.stderr.write(
+        `Error: No sessions in project folder.\n\n` +
+          `  Claude dir: ${tildify(res.projectDir)}\n` +
+          `  Hint: Run Claude Code in this repo first.\n`
+      );
+      break;
+    case "NO_SELECTION":
+      process.stderr.write(
+        `Error: No session selected.\n\n` +
+          `  Use: csa --session <id|index> <command>\n` +
+          `   Or: csa --latest <command>\n` +
+          `   Or: csa   (interactive)\n`
+      );
+      break;
+    case "NOT_FOUND":
+      process.stderr.write(
+        `Error: Session not found: "${sel.value}"\n\n` +
+          `  Available: ${sel.available.join(", ")}\n` +
+          `  Or run: csa sessions\n`
+      );
+      break;
+    case "INDEX_OUT_OF_RANGE":
+      process.stderr.write(
+        `Error: Session index ${sel.value} out of range (1–${sel.max}).\n\n` +
+          `  Run: csa sessions\n`
+      );
+      break;
+    case "AMBIGUOUS_SESSION":
+      process.stderr.write(
+        `Error: Ambiguous session prefix "${sel.value}" (matches ${sel.matches.length}).\n\n` +
+          `  Matches: ${sel.matches.join(", ")}\n` +
+          `  Use more characters to disambiguate.\n`
+      );
+      break;
+    default:
+      process.stderr.write(`Error: Could not select a session (${sel.code}).\n`);
+  }
+  process.exit(1);
+}
+
+/** Resolve project + select a session, or exit 1 with a typed error. */
+function mustSelect(flags) {
+  const res = mustResolve(flags);
+  const sel = selectSession(res.projectDir, { selector: flags.session, latest: flags.latest });
+  if (!sel.ok) failSelection(sel, res);
+  return { res, session: sel.session };
 }
 
 // ── commands ──────────────────────────────────────────────────────────────────
@@ -151,6 +204,233 @@ function cmdSessions(flags) {
   process.stdout.write(`\nUse: csa --session 1 loops\n`);
 }
 
+function cmdSummary(flags) {
+  const { session } = mustSelect(flags);
+  const s = loadSession(session.file);
+  const started = s.userPrompts[0]?.timestamp ?? s.main.turns[0]?.timestamp ?? null;
+
+  if (flags.json) {
+    process.stdout.write(
+      JSON.stringify(
+        {
+          sessionId: s.sessionId,
+          firstPrompt: session.firstPrompt,
+          started,
+          lastActive: session.lastActive,
+          gitBranch: session.gitBranch,
+          mainLoops: s.main.turns.length,
+          subAgents: s.subagents.length,
+          spawns: s.spawns.length,
+          file: s.sessionPath,
+        },
+        null,
+        2
+      ) + "\n"
+    );
+    return;
+  }
+
+  const out =
+    `Session:      ${s.sessionId}\n` +
+    `First prompt: ${truncate(session.firstPrompt ?? "(no typed prompt)", 100)}\n` +
+    `Started:      ${started ?? "—"}\n` +
+    `Last active:  ${session.lastActive ?? "—"}\n` +
+    `Git branch:   ${session.gitBranch ?? "—"}\n` +
+    `Main loops:   ${s.main.turns.length}\n` +
+    `Sub-agents:   ${s.subagents.length}\n` +
+    `Spawns:       ${s.spawns.length}\n` +
+    `File:         ${tildify(s.sessionPath)}\n`;
+  process.stdout.write(out);
+}
+
+function cmdLoops(flags) {
+  const { session } = mustSelect(flags);
+  const report = buildLoopReport(loadSession(session.file));
+
+  if (flags.json) {
+    process.stdout.write(JSON.stringify(report, null, 2) + "\n");
+    return;
+  }
+
+  const agent = flags.agent;
+  const lines = [];
+
+  if (agent && agent !== "main") {
+    const sub = report.subagents.find((x) => x.agentId === agent);
+    if (!sub) {
+      process.stderr.write(
+        `Error: Unknown agent: "${agent}"\n\n` +
+          `  Available: main, ${report.subagents.map((x) => x.agentId).join(", ") || "(none)"}\n` +
+          `  Try: csa --session ${session.sessionId.slice(0, 8)} spawns\n`
+      );
+      process.exit(1);
+    }
+    lines.push(`Session: ${report.sessionId}`);
+    lines.push(`Agent: ${sub.agentId} (${sub.description})`);
+    lines.push(`LLM loops: ${sub.loops}`);
+    if (sub.spawnedAtMainTurn) lines.push(`Spawned at main turn: ${sub.spawnedAtMainTurn}`);
+    process.stdout.write(lines.join("\n") + "\n");
+    return;
+  }
+
+  const segs = (report.main.segments ?? []).map((seg) => {
+    const range = seg.turnRange ? ` (turns ${seg.turnRange[0]}–${seg.turnRange[1]})` : "";
+    const tag = seg.kind === "queued" ? " [queued]" : "";
+    return { seg, range, tag };
+  });
+
+  if (agent === "main") {
+    lines.push(`Session: ${report.sessionId}`);
+    lines.push(`Main agent LLM loops: ${report.main.loops}`);
+    if (segs.length) {
+      lines.push("", "Per user message:");
+      for (const { seg, range, tag } of segs) {
+        lines.push(`  ${seg.segment}. ${seg.loops} loop(s)${range}${tag}: ${truncate(seg.trigger, 90)}`);
+      }
+    }
+    process.stdout.write(lines.join("\n") + "\n");
+    return;
+  }
+
+  lines.push(`Session: ${report.sessionId}`);
+  lines.push(`Main agent loops:     ${report.totals.main}`);
+  lines.push(`Sub-agent loops:      ${report.totals.subagents} (${report.subagents.length} agent(s))`);
+  lines.push(`Combined LLM loops:   ${report.totals.combined}`);
+  if (report.spawns) lines.push(`Agent spawns:         ${report.spawns}`);
+  if (segs.length) {
+    lines.push("", "Main — loops per user message:");
+    for (const { seg, range, tag } of segs) {
+      lines.push(`  ${seg.segment}. ${seg.loops} loop(s)${range}${tag}`);
+      lines.push(`     ${truncate(seg.trigger, 100)}`);
+    }
+  }
+  if (report.subagents.length) {
+    lines.push("", "Sub-agents:");
+    for (const x of report.subagents) {
+      const at = x.spawnedAtMainTurn ? `, spawned main turn ${x.spawnedAtMainTurn}` : "";
+      lines.push(`  ${x.agentId}: ${x.loops} loop(s) — ${x.description}${at}`);
+    }
+  }
+  process.stdout.write(lines.join("\n") + "\n");
+}
+
+function cmdTurns(flags) {
+  const { session } = mustSelect(flags);
+  const s = loadSession(session.file);
+  const agent = flags.agent ?? "main";
+  const index = getAgentIndex(s, agent);
+  if (!index) {
+    process.stderr.write(
+      `Error: Unknown agent: "${agent}"\n\n` +
+        `  Available: main, ${s.subagents.map((x) => x.agentId).join(", ") || "(none)"}\n` +
+        `  Try: csa --session ${session.sessionId.slice(0, 8)} spawns\n`
+    );
+    process.exit(1);
+  }
+
+  if (flags.json) {
+    process.stdout.write(
+      JSON.stringify(
+        index.turns.map((t) => ({
+          turn: t.turn,
+          timestamp: t.timestamp,
+          stopReason: t.stopReason,
+          tools: t.toolUses.map((u) => u.name),
+        })),
+        null,
+        2
+      ) + "\n"
+    );
+    return;
+  }
+
+  const label = agent === "main" ? "Main agent" : `Agent ${agent}`;
+  process.stdout.write(`${label} — ${index.turns.length} turns\n\n`);
+  const toolWidth = flags.tools ? 9999 : 40;
+  const rows = index.turns.map((t) => [
+    String(t.turn),
+    isoSeconds(t.timestamp),
+    t.stopReason ?? "?",
+    truncate(t.toolUses.map((u) => u.name).join(", ") || "—", toolWidth),
+  ]);
+  process.stdout.write(
+    table(["Turn", "Time (UTC)", "Stop", "Tools"], rows, { align: ["right", "left", "left", "left"] }) + "\n"
+  );
+}
+
+function cmdSpawns(flags) {
+  const { session } = mustSelect(flags);
+  const s = loadSession(session.file);
+
+  const data = s.spawns.map((sp) => {
+    const agentId = sp.linkedAgent?.agentId ?? null;
+    const subLoops = agentId
+      ? s.subagents.find((x) => x.agentId === agentId)?.index.turns.length ?? null
+      : null;
+    return {
+      mainTurn: sp.turn,
+      agentId,
+      type: sp.subagentType ?? null,
+      description: sp.description ?? "",
+      subLoops,
+    };
+  });
+
+  if (flags.json) {
+    process.stdout.write(JSON.stringify(data, null, 2) + "\n");
+    return;
+  }
+
+  if (data.length === 0) {
+    process.stdout.write("No Agent/Task spawns in this session.\n");
+    return;
+  }
+
+  const rows = data.map((d) => [
+    String(d.mainTurn),
+    d.agentId ?? "—",
+    d.type ?? "?",
+    truncate(d.description, 40),
+    d.subLoops === null ? "?" : String(d.subLoops),
+  ]);
+  process.stdout.write(
+    table(["Main turn", "Agent ID", "Type", "Description", "Sub loops"], rows, {
+      align: ["right", "left", "left", "left", "right"],
+    }) + "\n"
+  );
+}
+
+function cmdPrompts(flags) {
+  const { session } = mustSelect(flags);
+  let prompts = extractPrompts(session.file);
+
+  if (flags.segment !== undefined) {
+    const n = Number(flags.segment);
+    prompts = prompts.filter((p) => p.segment === n);
+    if (prompts.length === 0) {
+      process.stderr.write(`Error: Segment ${flags.segment} not found.\n\n  Run: csa --session ${session.sessionId.slice(0, 8)} prompts\n`);
+      process.exit(1);
+    }
+  }
+
+  if (flags.json) {
+    process.stdout.write(JSON.stringify(prompts, null, 2) + "\n");
+    return;
+  }
+
+  if (prompts.length === 0) {
+    process.stdout.write("No user-facing messages in this session.\n");
+    return;
+  }
+
+  const blocks = prompts.map((p) => {
+    const head = `Segment ${p.segment} [${p.kind}]  ${isoSeconds(p.timestamp)}`;
+    const body = flags.full ? p.content : truncate(p.content, 200);
+    return `${head}\n  ${body.replace(/\n/g, "\n  ")}`;
+  });
+  process.stdout.write(blocks.join("\n\n") + "\n");
+}
+
 function printUsage() {
   process.stdout.write(
     `csa — Claude Session Analyzer\n\n` +
@@ -158,14 +438,26 @@ function printUsage() {
       `Commands:\n` +
       `  where                 Show how csa resolved the project\n` +
       `  sessions (list)       List sessions for the resolved project\n` +
+      `  summary               One-screen overview of a session\n` +
+      `  loops                 LLM loop counts (main + sub-agents)\n` +
+      `  turns                 Turn index table (main or sub-agent)\n` +
+      `  spawns                Sub-agent spawn table\n` +
+      `  prompts               User-facing messages (typed + queued)\n` +
       `\nGlobal flags:\n` +
       `  --project <path>      Project root (default: infer from cwd)\n` +
+      `  --session <id|index>  Select a session (partial UUID or list index)\n` +
+      `  --latest              Use the most recently active session\n` +
       `  --json                Machine-readable output\n` +
       `  --help                Show help\n` +
       `\nsessions flags:\n` +
       `  --search <text>       Filter by first-prompt text\n` +
       `  --since <7d|24h|ISO>  Last active within window\n` +
-      `  --limit <n>           Max rows\n`
+      `  --limit <n>           Max rows\n` +
+      `\nper-command flags:\n` +
+      `  --agent main|<id>     loops/turns: filter to one agent\n` +
+      `  --tools               turns: do not truncate tool names\n` +
+      `  --full                prompts: no truncation\n` +
+      `  --segment <n>         prompts: only segment N\n`
   );
 }
 
@@ -188,6 +480,21 @@ function main() {
       case "sessions":
       case "list":
         cmdSessions(flags);
+        break;
+      case "summary":
+        cmdSummary(flags);
+        break;
+      case "loops":
+        cmdLoops(flags);
+        break;
+      case "turns":
+        cmdTurns(flags);
+        break;
+      case "spawns":
+        cmdSpawns(flags);
+        break;
+      case "prompts":
+        cmdPrompts(flags);
         break;
       case undefined:
         // REPL lands here later; for now show usage.
