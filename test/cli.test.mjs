@@ -179,27 +179,36 @@ test("loops --json emits the documented totals shape", () => {
   assert.equal(report.totals.combined, 2);
 });
 
-test("sessions lists the project's one session", () => {
+test("sessions lists the prompt but hides the raw UUID", () => {
   const dir = makeProjectDir();
   const r = run(["sessions"], dir);
   assert.equal(r.status, 0);
   assert.match(r.stdout, /Do the thing/);
-  assert.match(r.stdout, /12121212/);
+  assert.doesNotMatch(r.stdout, /12121212/); // UUID hidden from the list now
+});
+
+test("summary still shows the full UUID and the stable number", () => {
+  const dir = makeProjectDir();
+  const r = run(["summary"], dir);
+  assert.equal(r.status, 0);
+  assert.match(r.stdout, /12121212-3434-5656-7878-909090909090/);
+  assert.match(r.stdout, /#1/); // stable number surfaced
 });
 
 // ── CSA_SESSION / CSA_AGENT pinning (replaces the REPL's active-session state) ─
 
 test("CSA_SESSION pins a session for the shell", () => {
   const dir = makeTwoSessionDir();
-  // #1 is newest by default; pin #2 (the older one) and summary should reflect it.
-  const r = run(["summary"], dir, { CSA_SESSION: "2" });
+  // Stable numbers: #1 = oldest. Pin #1 and summary should show the older one.
+  const r = run(["summary"], dir, { CSA_SESSION: "1" });
   assert.equal(r.status, 0);
   assert.match(r.stdout, /older session prompt/);
 });
 
 test("-s overrides CSA_SESSION", () => {
   const dir = makeTwoSessionDir();
-  const r = run(["summary", "-s", "1"], dir, { CSA_SESSION: "2" });
+  // env pins #1 (older); -s 2 (newer) must win.
+  const r = run(["summary", "-s", "2"], dir, { CSA_SESSION: "1" });
   assert.equal(r.status, 0);
   assert.match(r.stdout, /newer session prompt/);
 });

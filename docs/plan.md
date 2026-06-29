@@ -152,6 +152,19 @@ Mid-build, reworked the CLI surface for terminal familiarity (the spec's
 
 This keeps every documented capability; it only makes the simple things simple.
 
+### Stable handles + hidden UUIDs (follow-up)
+
+UUIDs are unmemorable and the recency-based `#` drifted (replying in an old
+session renumbered everything). Fixed:
+
+- **Stable numbers:** sessions are numbered by **creation order** (oldest = 1)
+  in `indexSessions`, so a session keeps its `#` forever. The list still
+  displays newest-first, so numbers read descending (newest = highest). `-s N`
+  selects by this stable number.
+- **UUIDs hidden from `csa ls`:** the raw-UUID column is gone; the full UUID
+  shows only in `csa summary` (alongside `#N`) and `--json`.
+- Slugs and custom nicknames were considered and declined for now.
+
 ## Phase 2 — v0.2 (after v0.1 ships)
 
 - **`memory`** command + `memory show` — list project memory files (link via

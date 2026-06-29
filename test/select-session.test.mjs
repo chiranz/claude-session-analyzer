@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { selectSession } from "../scripts/lib/session-index.mjs";
+import { selectSession, indexSessions } from "../scripts/lib/session-index.mjs";
 
 /** Project dir with sessions whose ids and last-active times we control. */
 function makeProject(sessions) {
@@ -23,10 +23,17 @@ function project() {
   return makeProject({ [A]: "2026-06-01T00:00:00Z", [B]: "2026-06-02T00:00:00Z" });
 }
 
-test("selects by 1-based list index (newest first)", () => {
-  const sel = selectSession(project(), { selector: "1" });
-  assert.equal(sel.ok, true);
-  assert.equal(sel.session.sessionId, B); // index 1 = newest
+test("selects by stable creation-order number (oldest = 1)", () => {
+  // A created 2026-06-01, B created 2026-06-02, so #1 = A (oldest), #2 = B.
+  assert.equal(selectSession(project(), { selector: "1" }).session.sessionId, A);
+  assert.equal(selectSession(project(), { selector: "2" }).session.sessionId, B);
+});
+
+test("the stable number does not change when activity reshuffles the display", () => {
+  // B is newer (displays first), but its number stays 2; A stays 1.
+  const list = indexSessions(project());
+  assert.deepEqual(list.map((s) => s.sessionId), [B, A]); // display: newest first
+  assert.deepEqual(list.map((s) => s.num), [2, 1]); // numbers stable by creation
 });
 
 test("selects by partial-UUID prefix", () => {

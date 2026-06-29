@@ -15,7 +15,7 @@ import fs from "node:fs";
 import { loadSession, getAgentIndex, getContext, extractPrompts } from "../lib/session-loader.mjs";
 import { buildLoopReport } from "../lib/loop-report.mjs";
 import { formatPromptMarkdown } from "../lib/prompt-builder.mjs";
-import { table, shortTime, shortId, isoSeconds } from "../lib/format/terminal.mjs";
+import { table, shortTime, isoSeconds } from "../lib/format/terminal.mjs";
 
 // ── tiny arg parser ───────────────────────────────────────────────────────────
 
@@ -195,18 +195,17 @@ function cmdSessions(flags) {
   process.stdout.write(`Project: ${projectName}\n`);
   process.stdout.write(`Claude dir: ${tildify(res.projectDir)}\n\n`);
 
-  const rows = sessions.map((s, i) => [
-    String(i + 1),
+  const rows = sessions.map((s) => [
+    String(s.num),
     shortTime(s.lastActive),
     String(s.mainLoops),
     String(s.subAgents),
-    shortId(s.sessionId),
-    truncate(s.firstPrompt ?? "(no typed prompt)", 60),
+    truncate(s.firstPrompt ?? "(no typed prompt)", 64),
   ]);
 
   process.stdout.write(
-    table(["#", "Last active", "Loops", "Subs", "Session", "First prompt"], rows, {
-      align: ["right", "left", "right", "right", "left", "left"],
+    table(["#", "Last active", "Loops", "Subs", "First prompt"], rows, {
+      align: ["right", "left", "right", "right", "left"],
     }) + "\n"
   );
   process.stdout.write(`\nPick by the # above:  csa loops -s 2   (or just  csa loops  for the latest)\n`);
@@ -221,6 +220,7 @@ function cmdSummary(flags) {
     process.stdout.write(
       JSON.stringify(
         {
+          num: session.num,
           sessionId: s.sessionId,
           firstPrompt: session.firstPrompt,
           started,
@@ -239,7 +239,7 @@ function cmdSummary(flags) {
   }
 
   const out =
-    `Session:      ${s.sessionId}\n` +
+    `Session:      #${session.num}  (${s.sessionId})\n` +
     `First prompt: ${truncate(session.firstPrompt ?? "(no typed prompt)", 100)}\n` +
     `Started:      ${started ?? "—"}\n` +
     `Last active:  ${session.lastActive ?? "—"}\n` +
