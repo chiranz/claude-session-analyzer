@@ -1,0 +1,16 @@
+{
+  "name": "claude-session-analyzer",
+  "version": "0.1.0",
+  "description": "Review Claude Code sessions from your terminal, using your current working directory to find the right session folder.",
+  "type": "module",
+  "bin": {
+    "csa": "scripts/bin/csa.mjs"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "license": "MIT"
+}
