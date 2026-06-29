@@ -165,6 +165,29 @@ session renumbered everything). Fixed:
   shows only in `csa summary` (alongside `#N`) and `--json`.
 - Slugs and custom nicknames were considered and declined for now.
 
+## Sub-agents as first-class (auditing)
+
+Research finding: a session is a **tree of agent timelines**. Each sub-agent
+lives in `<sessionId>/subagents/agent-<hex>.{jsonl,meta.json}`, is structurally
+a full session (user/assistant, `isSidechain:true`, requestId loops), and the
+hand-off is fully recoverable — the `Agent` tool_use carries the task prompt,
+`meta.toolUseId` links to the child, and the child's **final assistant message
+is byte-identical to the `tool_result`** returned to the parent. All real data
+is `spawnDepth:1` (flat, no nesting yet).
+
+Made sub-agents first-class for debugging (incl. context rot):
+
+- **Short stable handles** `s1, s2, …` by spawn order, usable as `-a s1`
+  (mirrors the session-number fix). `resolveAgent` accepts handle / full id /
+  prefix; `getAgentIndex` resolves it. `loops`/`turns`/`context`/`export-prompt`
+  all take `-a`.
+- **`csa tree`** — the session as main + spawned children, grouped by the main
+  turn that launched them, with loops and returned size per child.
+- **`csa spawns` enriched** — shows the task each sub-agent was given and the
+  answer it returned (the hand-off), `--full` for untruncated, `--json` structured.
+- **`csa turns --tokens`** — per-loop context size (cached + fresh input) so you
+  can watch context climb and spot rot. Works for main and sub-agents.
+
 ## Phase 2 — v0.2 (after v0.1 ships)
 
 - **`memory`** command + `memory show` — list project memory files (link via

@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { loadSession, getContext, extractPrompts } from "../scripts/lib/session-loader.mjs";
+import { loadSession, getContext, extractPrompts, resolveAgent, getAgentIndex } from "../scripts/lib/session-loader.mjs";
 import { buildLoopReport, segmentMainLoops } from "../scripts/lib/loop-report.mjs";
 
 // ── synthetic but realistic session fixture ───────────────────────────────────
@@ -79,6 +79,34 @@ test("loadSession indexes main turns, sub-agents, and spawns", () => {
   assert.equal(s.spawns[0].linkedAgent.agentId, "sub1"); // toolUseId links spawn → child
   assert.equal(s.userPrompts.length, 1);
   assert.equal(s.queued.length, 1);
+});
+
+// ── sub-agent handles + hand-off ──────────────────────────────────────────────
+
+test("sub-agents get a stable handle, captured task, and returned answer", () => {
+  const s = loadSession(FIXTURE);
+  const sub = s.subagents[0];
+  assert.equal(sub.handle, "s1"); // first (only) spawn
+  assert.equal(sub.spawnedAtMainTurn, 1);
+  assert.match(sub.task, /do it/); // the prompt passed to the Agent tool
+  assert.match(sub.answer, /finished/); // its final assistant message
+});
+
+test("resolveAgent accepts handle, full id, and prefix", () => {
+  const s = loadSession(FIXTURE);
+  assert.equal(resolveAgent(s, "main"), "main");
+  assert.equal(resolveAgent(s, "s1"), "sub1");
+  assert.equal(resolveAgent(s, "sub1"), "sub1");
+  assert.equal(resolveAgent(s, "sub"), "sub1"); // prefix
+  assert.equal(resolveAgent(s, "nope"), null);
+});
+
+test("getAgentIndex resolves a handle to the sub-agent timeline", () => {
+  const s = loadSession(FIXTURE);
+  const byHandle = getAgentIndex(s, "s1");
+  const byId = getAgentIndex(s, "sub1");
+  assert.equal(byHandle.turns.length, 2);
+  assert.equal(byHandle, byId); // same index object
 });
 
 // ── buildLoopReport / segmentMainLoops ────────────────────────────────────────

@@ -45,6 +45,12 @@ export function segmentMainLoops(session) {
   });
 }
 
+/** Numeric part of a handle like "s3" → 3; non-handles sort last. */
+function handleNum(handle) {
+  const m = /^s(\d+)$/.exec(handle ?? "");
+  return m ? Number(m[1]) : Number.MAX_SAFE_INTEGER;
+}
+
 export function buildLoopReport(session) {
   const subTotal = session.subagents.reduce((n, s) => n + s.index.turns.length, 0);
   const mainLoops = session.main.turns.length;
@@ -55,13 +61,19 @@ export function buildLoopReport(session) {
       loops: mainLoops,
       segments: segmentMainLoops(session),
     },
-    subagents: session.subagents.map((s) => ({
-      agentId: s.agentId,
-      description: s.meta.description ?? s.meta.agentType,
-      loops: s.index.turns.length,
-      spawnedAtMainTurn: session.spawns.find((sp) => sp.linkedAgent?.agentId === s.agentId)
-        ?.turn ?? null,
-    })),
+    subagents: session.subagents
+      .map((s) => ({
+        handle: s.handle ?? null,
+        agentId: s.agentId,
+        description: s.meta.description ?? s.meta.agentType,
+        loops: s.index.turns.length,
+        spawnedAtMainTurn:
+          s.spawnedAtMainTurn ??
+          session.spawns.find((sp) => sp.linkedAgent?.agentId === s.agentId)?.turn ??
+          null,
+      }))
+      // Display in spawn order (s1, s2, …), not the alphabetical hex order on disk.
+      .sort((a, b) => handleNum(a.handle) - handleNum(b.handle)),
     spawns: session.spawns.length,
     totals: {
       main: mainLoops,

@@ -12,17 +12,17 @@ import path from "node:path";
 import { resolveProject } from "../lib/project-resolver.mjs";
 import { indexSessions, selectSession, truncate } from "../lib/session-index.mjs";
 import fs from "node:fs";
-import { loadSession, getAgentIndex, getContext, extractPrompts } from "../lib/session-loader.mjs";
+import { loadSession, getAgentIndex, resolveAgent, getContext, extractPrompts } from "../lib/session-loader.mjs";
 import { buildLoopReport } from "../lib/loop-report.mjs";
 import { formatPromptMarkdown } from "../lib/prompt-builder.mjs";
-import { table, shortTime, isoSeconds } from "../lib/format/terminal.mjs";
+import { table, shortTime, isoSeconds, ktok } from "../lib/format/terminal.mjs";
 
 // ── tiny arg parser ───────────────────────────────────────────────────────────
 
 /** Split argv into { command, positionals, flags }. Flags take the next token
  *  as a value unless they are known booleans. Short flags expand to long keys. */
-const BOOLEAN_FLAGS = new Set(["--latest", "--json", "--no-pager", "--help", "--full", "--tools", "--include-response"]);
-const SHORT_VALUE = { "-s": "session" }; // -s N  →  flags.session = N
+const BOOLEAN_FLAGS = new Set(["--latest", "--json", "--no-pager", "--help", "--full", "--tools", "--tokens", "--include-response"]);
+const SHORT_VALUE = { "-s": "session", "-a": "agent" }; // -s N → session, -a s1 → agent
 
 function parseArgs(argv) {
   const flags = {};
@@ -134,9 +134,23 @@ function mustSelect(flags) {
   return { res, session: sel.session };
 }
 
-/** Active agent: --agent  >  CSA_AGENT env (pin)  >  fallback. */
+/** Active agent: --agent/-a  >  CSA_AGENT env (pin)  >  fallback. */
 function agentOf(flags, fallback) {
   return flags.agent ?? (process.env.CSA_AGENT || undefined) ?? fallback;
+}
+
+/** "main, s1, s2" — the addressable agents in a loaded session. */
+function agentList(s) {
+  return ["main", ...s.subagents.map((x) => x.handle ?? x.agentId)].join(", ");
+}
+
+function failUnknownAgent(s, agent, sessionId) {
+  process.stderr.write(
+    `Error: Unknown agent: "${agent}"\n\n` +
+      `  Available: ${agentList(s)}\n` +
+      `  Try: csa --session ${sessionId.slice(0, 8)} spawns\n`
+  );
+  process.exit(1);
 }
 
 // ── commands ──────────────────────────────────────────────────────────────────
@@ -253,28 +267,24 @@ function cmdSummary(flags) {
 
 function cmdLoops(flags) {
   const { session } = mustSelect(flags);
-  const report = buildLoopReport(loadSession(session.file));
+  const s = loadSession(session.file);
+  const report = buildLoopReport(s);
 
   if (flags.json) {
     process.stdout.write(JSON.stringify(report, null, 2) + "\n");
     return;
   }
 
-  const agent = agentOf(flags, undefined);
+  const rawAgent = agentOf(flags, undefined);
+  const canonical = rawAgent ? resolveAgent(s, rawAgent) : undefined;
+  if (rawAgent && !canonical) failUnknownAgent(s, rawAgent, session.sessionId);
   const lines = [];
 
-  if (agent && agent !== "main") {
-    const sub = report.subagents.find((x) => x.agentId === agent);
-    if (!sub) {
-      process.stderr.write(
-        `Error: Unknown agent: "${agent}"\n\n` +
-          `  Available: main, ${report.subagents.map((x) => x.agentId).join(", ") || "(none)"}\n` +
-          `  Try: csa --session ${session.sessionId.slice(0, 8)} spawns\n`
-      );
-      process.exit(1);
-    }
+  // A single sub-agent: just its loops.
+  if (canonical && canonical !== "main") {
+    const sub = report.subagents.find((x) => x.agentId === canonical);
     lines.push(`Session: ${report.sessionId}`);
-    lines.push(`Agent: ${sub.agentId} (${sub.description})`);
+    lines.push(`Agent: ${sub.handle ?? sub.agentId} (${sub.description})`);
     lines.push(`LLM loops: ${sub.loops}`);
     if (sub.spawnedAtMainTurn) lines.push(`Spawned at main turn: ${sub.spawnedAtMainTurn}`);
     process.stdout.write(lines.join("\n") + "\n");
@@ -287,7 +297,8 @@ function cmdLoops(flags) {
     return { seg, range, tag };
   });
 
-  if (agent === "main") {
+  // Main only.
+  if (canonical === "main") {
     lines.push(`Session: ${report.sessionId}`);
     lines.push(`Main agent LLM loops: ${report.main.loops}`);
     if (segs.length) {
@@ -300,6 +311,7 @@ function cmdLoops(flags) {
     return;
   }
 
+  // Combined (default).
   lines.push(`Session: ${report.sessionId}`);
   lines.push(`Main agent loops:     ${report.totals.main}`);
   lines.push(`Sub-agent loops:      ${report.totals.subagents} (${report.subagents.length} agent(s))`);
@@ -313,10 +325,10 @@ function cmdLoops(flags) {
     }
   }
   if (report.subagents.length) {
-    lines.push("", "Sub-agents:");
+    lines.push("", "Sub-agents (drill in with -a):");
     for (const x of report.subagents) {
       const at = x.spawnedAtMainTurn ? `, spawned main turn ${x.spawnedAtMainTurn}` : "";
-      lines.push(`  ${x.agentId}: ${x.loops} loop(s) — ${x.description}${at}`);
+      lines.push(`  ${x.handle ?? x.agentId}: ${x.loops} loop(s) — ${x.description}${at}`);
     }
   }
   process.stdout.write(lines.join("\n") + "\n");
@@ -327,14 +339,11 @@ function cmdTurns(flags) {
   const s = loadSession(session.file);
   const agent = agentOf(flags, "main");
   const index = getAgentIndex(s, agent);
-  if (!index) {
-    process.stderr.write(
-      `Error: Unknown agent: "${agent}"\n\n` +
-        `  Available: main, ${s.subagents.map((x) => x.agentId).join(", ") || "(none)"}\n` +
-        `  Try: csa --session ${session.sessionId.slice(0, 8)} spawns\n`
-    );
-    process.exit(1);
-  }
+  if (!index) failUnknownAgent(s, agent, session.sessionId);
+
+  // Context size sent on a turn ≈ fresh input + cached context the model read.
+  const ctxIn = (u) =>
+    (u?.input_tokens ?? 0) + (u?.cache_read_input_tokens ?? 0) + (u?.cache_creation_input_tokens ?? 0);
 
   if (flags.json) {
     process.stdout.write(
@@ -344,6 +353,8 @@ function cmdTurns(flags) {
           timestamp: t.timestamp,
           stopReason: t.stopReason,
           tools: t.toolUses.map((u) => u.name),
+          usage: t.usage ?? null,
+          contextInTokens: t.usage ? ctxIn(t.usage) : null,
         })),
         null,
         2
@@ -355,6 +366,30 @@ function cmdTurns(flags) {
   const label = agent === "main" ? "Main agent" : `Agent ${agent}`;
   process.stdout.write(`${label} — ${index.turns.length} turns\n\n`);
   const toolWidth = flags.tools ? 9999 : 40;
+
+  if (flags.tokens) {
+    // Context-rot lens: watch the input context grow loop over loop.
+    const rows = index.turns.map((t) => {
+      const u = t.usage;
+      return [
+        String(t.turn),
+        isoSeconds(t.timestamp),
+        ktok(u ? ctxIn(u) : 0),
+        ktok(u?.cache_read_input_tokens),
+        ktok(u?.input_tokens),
+        ktok(u?.output_tokens),
+        truncate(t.toolUses.map((x) => x.name).join(", ") || "—", toolWidth),
+      ];
+    });
+    process.stdout.write(
+      table(["Turn", "Time (UTC)", "Ctx in", "Cached", "Fresh", "Out", "Tools"], rows, {
+        align: ["right", "left", "right", "right", "right", "right", "left"],
+      }) + "\n"
+    );
+    process.stdout.write(`\nCtx in = total input context (cached + fresh). Watch it climb to spot context rot.\n`);
+    return;
+  }
+
   const rows = index.turns.map((t) => [
     String(t.turn),
     isoSeconds(t.timestamp),
@@ -371,16 +406,18 @@ function cmdSpawns(flags) {
   const s = loadSession(session.file);
 
   const data = s.spawns.map((sp) => {
-    const agentId = sp.linkedAgent?.agentId ?? null;
-    const subLoops = agentId
-      ? s.subagents.find((x) => x.agentId === agentId)?.index.turns.length ?? null
+    const sub = sp.linkedAgent?.agentId
+      ? s.subagents.find((x) => x.agentId === sp.linkedAgent.agentId)
       : null;
     return {
+      handle: sub?.handle ?? null,
       mainTurn: sp.turn,
-      agentId,
+      agentId: sub?.agentId ?? null,
       type: sp.subagentType ?? null,
       description: sp.description ?? "",
-      subLoops,
+      subLoops: sub?.index.turns.length ?? null,
+      task: sp.prompt || sp.promptPreview || "",
+      answer: sub?.answer ?? "",
     };
   });
 
@@ -394,18 +431,23 @@ function cmdSpawns(flags) {
     return;
   }
 
-  const rows = data.map((d) => [
-    String(d.mainTurn),
-    d.agentId ?? "—",
-    d.type ?? "?",
-    truncate(d.description, 40),
-    d.subLoops === null ? "?" : String(d.subLoops),
-  ]);
-  process.stdout.write(
-    table(["Main turn", "Agent ID", "Type", "Description", "Sub loops"], rows, {
-      align: ["right", "left", "left", "left", "right"],
-    }) + "\n"
-  );
+  // The hand-off is the useful bit: what each sub-agent was asked, and what it
+  // returned. Truncated by default; --full shows the complete task and answer.
+  const field = (label, text) => {
+    if (!text) return `    ${label} (none)`;
+    if (!flags.full) return `    ${label} ${truncate(text, 200)}`;
+    const body = String(text).split("\n").map((l) => "      " + l).join("\n");
+    return `    ${label}\n${body}`;
+  };
+
+  const blocks = data.map((d) => {
+    const head = `${d.handle ?? "—"}  [${d.type ?? "?"}]  ${d.description}`;
+    const meta = `    spawned main turn ${d.mainTurn}` + (d.subLoops != null ? ` · ${d.subLoops} loops` : "");
+    return [head, meta, field("Task:  ", d.task), field("Answer:", d.answer)].join("\n");
+  });
+
+  process.stdout.write(blocks.join("\n\n") + "\n");
+  process.stdout.write(`\nDrill in:  csa context 1 -a ${data[0].handle ?? "s1"}   (its first loop)\n`);
 }
 
 function cmdPrompts(flags) {
@@ -439,6 +481,73 @@ function cmdPrompts(flags) {
   process.stdout.write(blocks.join("\n\n") + "\n");
 }
 
+function cmdTree(flags) {
+  const { session } = mustSelect(flags);
+  const s = loadSession(session.file);
+  const report = buildLoopReport(s);
+
+  // Group spawns by the main turn that launched them.
+  const byTurn = new Map();
+  for (const sp of s.spawns) {
+    const sub = sp.linkedAgent?.agentId ? s.subagents.find((x) => x.agentId === sp.linkedAgent.agentId) : null;
+    if (!byTurn.has(sp.turn)) byTurn.set(sp.turn, []);
+    byTurn.get(sp.turn).push({
+      handle: sub?.handle ?? "—",
+      type: sp.subagentType ?? "?",
+      description: sp.description ?? "",
+      loops: sub?.index.turns.length ?? null,
+      answerLen: (sub?.answer ?? "").length,
+    });
+  }
+
+  if (flags.json) {
+    process.stdout.write(
+      JSON.stringify(
+        {
+          sessionId: s.sessionId,
+          num: session.num,
+          mainLoops: report.totals.main,
+          subAgents: report.subagents.length,
+          combined: report.totals.combined,
+          spawns: [...byTurn.entries()].map(([turn, kids]) => ({ turn, agents: kids })),
+        },
+        null,
+        2
+      ) + "\n"
+    );
+    return;
+  }
+
+  const out = [];
+  out.push(
+    `Session #${session.num}  ${s.sessionId}` +
+      `\n  ${report.totals.main} main loops · ${report.subagents.length} sub-agents · ${report.totals.combined} combined LLM loops\n`
+  );
+  out.push(`main (${report.totals.main} loops)`);
+  const turns = [...byTurn.keys()].sort((a, b) => a - b);
+  turns.forEach((turn, ti) => {
+    const kids = byTurn.get(turn);
+    const lastTurn = ti === turns.length - 1;
+    const branch = lastTurn ? "└─" : "├─";
+    const pipe = lastTurn ? "   " : "│  ";
+    out.push(`${branch} turn ${turn}: spawned ${kids.length} agent${kids.length === 1 ? "" : "s"}`);
+    kids.forEach((k, ki) => {
+      const kb = ki === kids.length - 1 ? "└─" : "├─";
+      const ret = k.answerLen ? `  → returned ${formatChars(k.answerLen)}` : "";
+      const loops = k.loops != null ? `${k.loops} loops` : "? loops";
+      out.push(`${pipe}${kb} ${k.handle}  ${k.description}  (${loops})${ret}`);
+    });
+  });
+  if (turns.length === 0) out.push("(no sub-agents spawned)");
+  process.stdout.write(out.join("\n") + "\n");
+  if (turns.length) process.stdout.write(`\nDrill in:  csa loops -a s1   ·   csa context 1 -a s1\n`);
+}
+
+/** Human chars: 2765 → "2.7k chars". */
+function formatChars(n) {
+  return n >= 1000 ? `${(n / 1000).toFixed(1)}k chars` : `${n} chars`;
+}
+
 /** Shared turn-number parse + getContext error handling for context/export. */
 function loadContext(flags, positionals, mode) {
   const turnArg = positionals[1];
@@ -454,19 +563,14 @@ function loadContext(flags, positionals, mode) {
 
   if (result.error) {
     if (/Unknown agent/.test(result.error)) {
-      process.stderr.write(
-        `Error: Unknown agent: "${agent}"\n\n` +
-          `  Available: main, ${s.subagents.map((x) => x.agentId).join(", ") || "(none)"}\n` +
-          `  Try: csa --session ${session.sessionId.slice(0, 8)} spawns\n`
-      );
-    } else {
-      process.stderr.write(
-        `Error: Turn ${turn} not found.\n\n` +
-          `  Agent: ${agent}\n` +
-          `  Max turn: ${result.maxTurn}\n` +
-          `  Try: csa --session ${session.sessionId.slice(0, 8)} turns\n`
-      );
+      failUnknownAgent(s, agent, session.sessionId);
     }
+    process.stderr.write(
+      `Error: Turn ${turn} not found.\n\n` +
+        `  Agent: ${agent}\n` +
+        `  Max turn: ${result.maxTurn}\n` +
+        `  Try: csa --session ${session.sessionId.slice(0, 8)} turns\n`
+    );
     process.exit(1);
   }
   return { session, result, agent };
@@ -543,21 +647,25 @@ function printUsage() {
       `  csa summary           Overview of the latest session\n` +
       `  csa loops             How many LLM loops it ran\n` +
       `  csa turns             Per-turn table (model, stop reason, tools)\n` +
-      `  csa spawns            Sub-agents it launched\n` +
+      `  csa tree              Session as a tree: main + sub-agents it spawned\n` +
+      `  csa spawns            Sub-agents it launched (task given → answer returned)\n` +
       `  csa prompts           Your messages to it (typed + queued)\n` +
       `  csa context <turn>    What the model saw before a turn + its reply\n\n` +
-      `Pick a different session with -s and the number from 'csa ls':\n` +
-      `  csa loops -s 3        Loops of session #3\n` +
-      `  csa context 5 -s 3    Turn 5 of session #3\n\n` +
+      `Pick a different session with -s, or drill into a sub-agent with -a:\n` +
+      `  csa loops -s 3        Loops of session #3 (number from 'csa ls')\n` +
+      `  csa loops -a s1       Drill into sub-agent s1 (handle from 'csa tree'/'spawns')\n` +
+      `  csa context 5 -a s1   Turn 5 of sub-agent s1\n` +
+      `  csa turns --tokens    Per-loop context size — watch for context rot\n\n` +
       `Advanced:\n` +
       `  export-prompt <turn>  Full cumulative prompt (stdout; --out FILE to write)\n` +
       `  where                 Show how csa found this project (debug)\n` +
       `  -s, --session <n|id>  Select session by list number or UUID prefix\n` +
+      `  -a, --agent main|s1|<id>  loops/turns/context: focus main or a sub-agent\n` +
       `  --project <path>      Use another repo instead of the current folder\n` +
-      `  --agent main|<id>     loops/turns/context: focus one agent\n` +
       `  --mode delta|full     context: delta (default) or full cumulative\n` +
-      `  --full / --segment N  prompts: no truncation / only segment N\n` +
+      `  --full / --segment N  prompts/spawns: no truncation / only segment N\n` +
       `  --tools               turns: don't truncate tool names\n` +
+      `  --tokens              turns: show per-loop context size (rot lens)\n` +
       `  --include-response    export-prompt: append the assistant reply\n` +
       `  --search / --since / --limit   ls: filter the session list\n` +
       `  --json                Machine-readable output (for scripts)\n` +
@@ -601,6 +709,9 @@ function main() {
         break;
       case "spawns":
         cmdSpawns(flags);
+        break;
+      case "tree":
+        cmdTree(flags);
         break;
       case "prompts":
         cmdPrompts(flags);

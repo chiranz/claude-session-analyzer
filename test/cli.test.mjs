@@ -28,6 +28,42 @@ function makeProjectDir() {
   return dir;
 }
 
+/** A temp project with one session that spawns one sub-agent, with token usage. */
+function makeSpawnDir() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "csa-spawn-"));
+  const sid = "22222222-cccc-cccc-cccc-cccccccccccc";
+  const TU = "toolu_kid";
+  const main = [
+    { type: "user", uuid: "u1", parentUuid: null, promptSource: "typed", cwd: "/repo",
+      message: { content: "delegate please" }, timestamp: "2026-06-01T00:00:00Z" },
+    { type: "assistant", uuid: "a1", parentUuid: "u1", requestId: "r1", timestamp: "2026-06-01T00:00:01Z",
+      message: { id: "m1", model: "claude-opus-4-8", stop_reason: "tool_use",
+        usage: { input_tokens: 100, output_tokens: 20, cache_read_input_tokens: 5000, cache_creation_input_tokens: 200 },
+        content: [{ type: "tool_use", id: TU, name: "Agent",
+          input: { description: "Do subtask", subagent_type: "general-purpose", prompt: "please do the subtask" } }] } },
+    { type: "user", uuid: "u2", parentUuid: "a1",
+      message: { content: [{ type: "tool_result", tool_use_id: TU, content: "subtask complete" }] },
+      timestamp: "2026-06-01T00:02:00Z" },
+    { type: "assistant", uuid: "a2", parentUuid: "u2", requestId: "r2", timestamp: "2026-06-01T00:02:01Z",
+      message: { id: "m2", model: "claude-opus-4-8", stop_reason: "end_turn",
+        usage: { input_tokens: 50, output_tokens: 30, cache_read_input_tokens: 8000, cache_creation_input_tokens: 0 },
+        content: [{ type: "text", text: "all set" }] } },
+  ];
+  fs.writeFileSync(path.join(dir, `${sid}.jsonl`), main.map((e) => JSON.stringify(e)).join("\n") + "\n");
+
+  const subDir = path.join(dir, sid, "subagents");
+  fs.mkdirSync(subDir, { recursive: true });
+  fs.writeFileSync(path.join(subDir, "agent-kid01.meta.json"),
+    JSON.stringify({ agentType: "general-purpose", description: "Do subtask", toolUseId: TU, spawnDepth: 1 }));
+  const sub = [
+    { type: "user", uuid: "su1", parentUuid: null, message: { content: "please do the subtask" }, timestamp: "2026-06-01T00:00:05Z" },
+    { type: "assistant", uuid: "sa1", parentUuid: "su1", requestId: "sr1", timestamp: "2026-06-01T00:00:06Z",
+      message: { id: "sm1", stop_reason: "end_turn", content: [{ type: "text", text: "subtask complete" }] } },
+  ];
+  fs.writeFileSync(path.join(subDir, "agent-kid01.jsonl"), sub.map((e) => JSON.stringify(e)).join("\n") + "\n");
+  return dir;
+}
+
 /** Run csa; return { status, stdout, stderr } without throwing on non-zero exit. */
 function run(args, projectDir, extraEnv = {}) {
   try {
@@ -226,4 +262,49 @@ test("CSA_AGENT focuses an agent for turns (unknown id surfaces as an error)", (
   const r = run(["turns"], dir, { CSA_AGENT: "ghost" });
   assert.equal(r.status, 1);
   assert.match(r.stderr, /Unknown agent/);
+});
+
+// ── sub-agents: tree, -a drill-in, spawns hand-off, token lens ────────────────
+
+test("tree renders main + spawned sub-agents with returned size", () => {
+  const dir = makeSpawnDir();
+  const r = run(["tree"], dir);
+  assert.equal(r.status, 0);
+  assert.match(r.stdout, /main \(2 loops\)/);
+  assert.match(r.stdout, /turn 1: spawned 1 agent/);
+  assert.match(r.stdout, /s1 {2}Do subtask/);
+  assert.match(r.stdout, /returned/);
+});
+
+test("-a s1 drills into the sub-agent timeline", () => {
+  const dir = makeSpawnDir();
+  const r = run(["loops", "-a", "s1"], dir);
+  assert.equal(r.status, 0);
+  assert.match(r.stdout, /Agent: s1/);
+  assert.match(r.stdout, /LLM loops: 1/);
+});
+
+test("context -a s1 shows the sub-agent's first loop", () => {
+  const dir = makeSpawnDir();
+  const r = run(["context", "1", "-a", "s1"], dir);
+  assert.equal(r.status, 0);
+  assert.match(r.stdout, /Agent: s1/);
+  assert.match(r.stdout, /please do the subtask/); // the task it received
+});
+
+test("spawns shows the task given and answer returned", () => {
+  const dir = makeSpawnDir();
+  const r = run(["spawns"], dir);
+  assert.equal(r.status, 0);
+  assert.match(r.stdout, /Task: +please do the subtask/);
+  assert.match(r.stdout, /Answer: +subtask complete/);
+});
+
+test("turns --tokens shows the per-loop context size", () => {
+  const dir = makeSpawnDir();
+  const r = run(["turns", "--tokens"], dir);
+  assert.equal(r.status, 0);
+  assert.match(r.stdout, /Ctx in/);
+  // turn 1: 100 + 5000 + 200 = 5300 ≈ "5.3k"
+  assert.match(r.stdout, /5\.3k/);
 });

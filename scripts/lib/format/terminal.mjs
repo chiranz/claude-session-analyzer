@@ -63,6 +63,14 @@ export function isoSeconds(iso) {
   return m ? m[1] : iso;
 }
 
+/** Compact token count: 1234 → "1.2k", 980 → "980", 0/undefined → "—". */
+export function ktok(n) {
+  if (!n || n < 0) return "—";
+  if (n < 1000) return String(n);
+  if (n < 1_000_000) return `${(n / 1000).toFixed(n < 10000 ? 1 : 0)}k`;
+  return `${(n / 1_000_000).toFixed(1)}M`;
+}
+
 /** Short session id for display: first 8 chars + ellipsis. */
 export function shortId(sessionId) {
   if (!sessionId) return "";

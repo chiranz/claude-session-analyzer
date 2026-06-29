@@ -176,6 +176,7 @@ export function indexAgent(events, label) {
         name: b.name,
         description: b.input?.description,
         subagentType: b.input?.subagent_type,
+        prompt: b.input?.prompt,
       })),
     });
   }
@@ -218,7 +219,8 @@ export function findAgentSpawns(mainIndex) {
           name: tu.name,
           description: tu.input?.description ?? tu.description,
           subagentType: tu.input?.subagent_type ?? tu.subagentType,
-          promptPreview: truncate(tu.input?.prompt ?? "", 200),
+          prompt: tu.input?.prompt ?? tu.prompt ?? "",
+          promptPreview: truncate(tu.input?.prompt ?? tu.prompt ?? "", 200),
         });
       }
     }
@@ -254,6 +256,32 @@ export function loadSession(sessionJsonlPath) {
     });
 
   const spawns = linkSpawnsToSubagents(findAgentSpawns(main), subagents);
+
+  // Give each sub-agent a short, stable handle (s1, s2, …) by SPAWN ORDER, and
+  // capture its hand-off: the task it was given (the spawn prompt) and the
+  // answer it returned (its final assistant message). This is what makes
+  // sub-agents addressable and auditable without long hex ids.
+  const subById = new Map(subIndexes.map((s) => [s.agentId, s]));
+  let handleN = 0;
+  const lastResponse = (sub) => sub.index.turns.at(-1)?.response ?? "";
+  for (const sp of spawns) {
+    const sub = sp.linkedAgent?.agentId ? subById.get(sp.linkedAgent.agentId) : null;
+    if (sub && !sub.handle) {
+      sub.handle = `s${++handleN}`;
+      sub.spawnedAtMainTurn = sp.turn;
+      sub.task = sp.prompt || sp.promptPreview || "";
+      sub.answer = lastResponse(sub);
+    }
+  }
+  // Any sub-agent files without a matching spawn (orphans) still get a handle.
+  for (const sub of subIndexes) {
+    if (!sub.handle) {
+      sub.handle = `s${++handleN}`;
+      sub.spawnedAtMainTurn = sub.spawnedAtMainTurn ?? null;
+      sub.task = sub.task ?? "";
+      sub.answer = lastResponse(sub);
+    }
+  }
 
   // User prompt boundaries in main session
   const userPrompts = mainEvents
@@ -316,11 +344,28 @@ export function extractPrompts(sessionJsonlPath) {
 
 // ── Context retrieval ─────────────────────────────────────────────────────────
 
+/**
+ * Resolve an agent reference to its canonical id. Accepts "main", a short
+ * handle ("s1"), a full agentId, or an agentId prefix. Returns "main", the
+ * agentId, or null if nothing matches.
+ */
+export function resolveAgent(session, label) {
+  if (label == null || label === "") return null;
+  if (label === "main") return "main";
+  const subs = session.subagents;
+  const hit =
+    subs.find((s) => s.handle === label) ||
+    subs.find((s) => s.agentId === label) ||
+    subs.find((s) => s.agentId.startsWith(label));
+  return hit ? hit.agentId : null;
+}
+
 export function getAgentIndex(session, agentLabel) {
   if (agentLabel === "main") return session.main;
-  const sub = session.subagents.find((s) => s.agentId === agentLabel);
-  if (!sub) return null;
-  return sub.index;
+  const id = resolveAgent(session, agentLabel);
+  if (!id) return null;
+  if (id === "main") return session.main;
+  return session.subagents.find((s) => s.agentId === id)?.index ?? null;
 }
 
 export function getContext(session, turnNum, agentLabel = "main", mode = "full") {
