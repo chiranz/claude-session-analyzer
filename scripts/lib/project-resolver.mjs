@@ -166,7 +166,7 @@ function scanByCwd(cwd, root, { maxLinesPerFile = 50 } = {}) {
  *
  * Resolution order (spec §3.2, first match wins):
  *   1. opts.project           explicit override (--project)
- *   2. CSA_PROJECT_DIR        env override
+ *   2. CLAUDE_ANALYZER_PROJECT_DIR        env override
  *   3. cwd already inside projects/<encoded>/  → that folder
  *   4. encode(cwd) exists
  *   5. walk up parents, encode each, until one exists
@@ -214,11 +214,11 @@ export function resolveProject(opts = {}) {
     };
   }
 
-  // 2. CSA_PROJECT_DIR
-  if (env.CSA_PROJECT_DIR) {
-    const dir = path.resolve(env.CSA_PROJECT_DIR);
-    if (isDir(dir)) return done(dir, "CSA_PROJECT_DIR");
-    return { ok: false, code: "PROJECT_NOT_FOUND", cwd: dir, root, tried: ["CSA_PROJECT_DIR"] };
+  // 2. CLAUDE_ANALYZER_PROJECT_DIR
+  if (env.CLAUDE_ANALYZER_PROJECT_DIR) {
+    const dir = path.resolve(env.CLAUDE_ANALYZER_PROJECT_DIR);
+    if (isDir(dir)) return done(dir, "CLAUDE_ANALYZER_PROJECT_DIR");
+    return { ok: false, code: "PROJECT_NOT_FOUND", cwd: dir, root, tried: ["CLAUDE_ANALYZER_PROJECT_DIR"] };
   }
 
   // 3. already inside projects/<encoded>/

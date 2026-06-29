@@ -111,15 +111,15 @@ test("detects when cwd is already inside the claude projects dir", () => {
   assert.equal(res.projectPath, REPO);
 });
 
-test("CSA_PROJECT_DIR overrides cwd resolution", () => {
+test("CLAUDE_ANALYZER_PROJECT_DIR overrides cwd resolution", () => {
   const { home, root } = makeHome({ [ENCODED]: {} });
   const target = path.join(root, ENCODED);
   const res = resolveProject({
     cwd: "/somewhere/unrelated",
-    env: { CLAUDE_HOME: home, CSA_PROJECT_DIR: target },
+    env: { CLAUDE_HOME: home, CLAUDE_ANALYZER_PROJECT_DIR: target },
   });
   assert.equal(res.ok, true);
-  assert.equal(res.method, "CSA_PROJECT_DIR");
+  assert.equal(res.method, "CLAUDE_ANALYZER_PROJECT_DIR");
   assert.equal(res.projectDir, target);
 });
 

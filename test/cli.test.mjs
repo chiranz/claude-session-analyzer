@@ -9,7 +9,7 @@ import { execFileSync } from "node:child_process";
 const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "scripts", "bin", "csa.mjs");
 const SESSION_ID = "12121212-3434-5656-7878-909090909090";
 
-/** A temp Claude project folder with one two-turn session. Used as CSA_PROJECT_DIR. */
+/** A temp Claude project folder with one two-turn session. Used as CLAUDE_ANALYZER_PROJECT_DIR. */
 function makeProjectDir() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "csa-cli-"));
   const events = [
@@ -68,7 +68,7 @@ function makeSpawnDir() {
 function run(args, projectDir, extraEnv = {}) {
   try {
     const stdout = execFileSync("node", [BIN, ...args], {
-      env: { ...process.env, CSA_PROJECT_DIR: projectDir, CSA_NO_PAGER: "1", CSA_SESSION: "", CSA_AGENT: "", ...extraEnv },
+      env: { ...process.env, CLAUDE_ANALYZER_PROJECT_DIR: projectDir, ...extraEnv },
       encoding: "utf8",
     });
     return { status: 0, stdout, stderr: "" };
@@ -231,35 +231,18 @@ test("summary still shows the full UUID and the stable number", () => {
   assert.match(r.stdout, /#1/); // stable number surfaced
 });
 
-// ── CSA_SESSION / CSA_AGENT pinning (replaces the REPL's active-session state) ─
+// ── session / agent selection ─────────────────────────────────────────────────
 
-test("CSA_SESSION pins a session for the shell", () => {
-  const dir = makeTwoSessionDir();
-  // Stable numbers: #1 = oldest. Pin #1 and summary should show the older one.
-  const r = run(["summary"], dir, { CSA_SESSION: "1" });
-  assert.equal(r.status, 0);
-  assert.match(r.stdout, /older session prompt/);
-});
-
-test("-s overrides CSA_SESSION", () => {
-  const dir = makeTwoSessionDir();
-  // env pins #1 (older); -s 2 (newer) must win.
-  const r = run(["summary", "-s", "2"], dir, { CSA_SESSION: "1" });
-  assert.equal(r.status, 0);
-  assert.match(r.stdout, /newer session prompt/);
-});
-
-test("no pin and no -s still defaults to latest", () => {
+test("defaults to the latest session when no -s is given", () => {
   const dir = makeTwoSessionDir();
   const r = run(["summary"], dir);
   assert.equal(r.status, 0);
   assert.match(r.stdout, /newer session prompt/);
 });
 
-test("CSA_AGENT focuses an agent for turns (unknown id surfaces as an error)", () => {
+test("-a with an unknown agent surfaces an error", () => {
   const dir = makeProjectDir();
-  // No sub-agents in this fixture, so pinning a bogus agent should error like --agent would.
-  const r = run(["turns"], dir, { CSA_AGENT: "ghost" });
+  const r = run(["turns", "-a", "ghost"], dir);
   assert.equal(r.status, 1);
   assert.match(r.stderr, /Unknown agent/);
 });

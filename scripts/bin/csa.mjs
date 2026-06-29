@@ -92,8 +92,7 @@ function failSelection(sel, res) {
       process.stderr.write(
         `Error: No session selected.\n\n` +
           `  Use: claude-analyzer --session <id|index> <command>\n` +
-          `   Or: claude-analyzer --latest <command>\n` +
-          `   Or: claude-analyzer   (interactive)\n`
+          `   Or: claude-analyzer --latest <command>\n`
       );
       break;
     case "NOT_FOUND":
@@ -123,21 +122,19 @@ function failSelection(sel, res) {
 }
 
 /** Resolve project + select a session, or exit 1 with a typed error.
- *  Selection priority: -s/--session  >  CSA_SESSION env (pin)  >  latest.
- *  So the common case needs no flag, and you can `export CSA_SESSION=3` to pin
- *  one session for your shell. UUID prefixes work everywhere a number does. */
+ *  -s/--session picks a session (number or UUID prefix); otherwise the latest. */
 function mustSelect(flags) {
   const res = mustResolve(flags);
-  const selector = flags.session ?? (process.env.CSA_SESSION || undefined);
+  const selector = flags.session;
   const latest = flags.latest || selector === undefined;
   const sel = selectSession(res.projectDir, { selector, latest });
   if (!sel.ok) failSelection(sel, res);
   return { res, session: sel.session };
 }
 
-/** Active agent: --agent/-a  >  CSA_AGENT env (pin)  >  fallback. */
+/** Active agent: --agent/-a, else the fallback (usually "main"). */
 function agentOf(flags, fallback) {
-  return flags.agent ?? (process.env.CSA_AGENT || undefined) ?? fallback;
+  return flags.agent ?? fallback;
 }
 
 /** "main, s1, s2" — the addressable agents in a loaded session. */
@@ -697,10 +694,9 @@ function printUsage() {
       `  --search / --since / --limit   ls: filter the session list\n` +
       `  --json                Machine-readable output (for scripts)\n` +
       `  --help                Show this help\n` +
-      `\nEnvironment (pin defaults for your shell):\n` +
-      `  CSA_SESSION=3         Use session #3 unless -s overrides it\n` +
-      `  CSA_AGENT=<id>        Focus a sub-agent unless --agent overrides it\n` +
-      `  CSA_PROJECT_DIR=path  Use this Claude project folder, skip cwd lookup\n`
+      `\nEnvironment:\n` +
+      `  CLAUDE_ANALYZER_PROJECT_DIR=path  Use this Claude project folder, skip cwd lookup\n` +
+      `  CLAUDE_HOME=path                  Use this dir instead of ~/.claude\n`
   );
 }
 
