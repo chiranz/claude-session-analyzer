@@ -90,9 +90,15 @@ something runnable.
   `linkSpawnsToSubagents`, `loadSession`, `getContext`, `getAgentIndex` →
   `session-loader.mjs`. Move `buildLoopReport`, `segmentMainLoops` →
   `loop-report.mjs`. No behavior change.
-- `claude-session-analyzer.mjs` becomes a thin wrapper importing from `lib/`.
-- **Tests:** golden loop-report + turn-index against a real copied session —
-  guards the refactor against regression.
+- **Decision (changed from spec):** delete `claude-session-analyzer.mjs`
+  entirely rather than keep it as a "thin legacy wrapper". Nothing imports the
+  old path-based CLI and `csa` replaces it, so a wrapper would be dead weight.
+  The markdown `plan` command and CLI printers are dropped; `csa` reimplements
+  display in Steps 4–5.
+- **Regression guard used:** before deleting, proved the extracted modules
+  produce byte-identical `loops --json` and `context` (delta + full, turns
+  1/5/10) output to the old monolith across three real sessions. Then added a
+  hermetic synthetic fixture covering spawns, queued segments, and deltas.
 
 ### Step 4 — Global flags + session selection + wire `loops`, `summary`, `turns`, `spawns`, `prompts`
 - `bin/csa.mjs` parses global flags `--project`, `--session <id|index>`,
@@ -151,7 +157,7 @@ Cursor adapter.
 
 - [x] Step 1 — resolver + `csa where` + package.json/bin (npm-linked; 16 resolver tests pass)
 - [x] Step 2 — session-index + `csa sessions` (table + --search/--since/--limit/--json; 10 index tests pass)
-- [ ] Step 3 — extract engine into lib/
+- [x] Step 3 — extract engine into lib/session-loader + lib/loop-report; deleted the monolith (proven byte-identical on 3 real sessions; 7 loader tests; 33 total)
 - [ ] Step 4 — global flags + selection + loops/summary/turns/spawns/prompts
 - [ ] Step 5 — context + export-prompt stdout-default
 - [ ] Step 6 — minimal REPL
