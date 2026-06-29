@@ -1,4 +1,4 @@
-# claude-session-analyzer (`csa`)
+# claude-session-analyzer (`claude-analyzer`)
 
 Browse and understand your **Claude Code** sessions — in the terminal or a local
 web UI. Run it inside any repo where you've used Claude Code and it finds the
@@ -13,7 +13,7 @@ flags where context bloats. Pure Node, **zero dependencies**, reads files only
 ## Install
 
 ```bash
-# installs the `csa` command globally
+# installs the `claude-analyzer` command globally
 npm install -g github:chiranz/claude-session-analyzer
 
 # …or run it without installing
@@ -27,15 +27,15 @@ From source: `git clone https://github.com/chiranz/claude-session-analyzer && cd
 ```bash
 cd ~/your/repo         # one you've used Claude Code in
 
-csa                    # list this repo's sessions, newest first
-csa summary            # overview of the latest session
-csa loops              # how many LLM loops it ran (main + sub-agents)
-csa context <turn>     # the full context the model saw before a loop, and its reply
-csa serve              # open the visual session viewer in your browser
+claude-analyzer                    # list this repo's sessions, newest first
+claude-analyzer summary            # overview of the latest session
+claude-analyzer loops              # how many LLM loops it ran (main + sub-agents)
+claude-analyzer context <turn>     # the full context the model saw before a loop, and its reply
+claude-analyzer serve              # open the visual session viewer in your browser
 ```
 
 Commands default to the latest session — pick another with `-s <n>`, or focus a
-sub-agent with `-a s1`. Run `csa --help` for everything else.
+sub-agent with `-a s1`. Run `claude-analyzer --help` for everything else.
 
 ## License
 

@@ -1,4 +1,4 @@
-/* csa session viewer — client.
+/* claude-analyzer session viewer — client.
    Fetches the session list and per-session view from the local server, renders a
    single scrollable transcript per agent, and lets you drill into sub-agents.
    No framework: just fetch + DOM. */
@@ -117,7 +117,7 @@ async function loadSessions() {
   const data = await r.json();
   state.sessions = data.sessions;
   $("#project-name").textContent = data.project ?? data.projectDir ?? "";
-  document.title = `csa — ${data.project ?? "sessions"}`;
+  document.title = `claude-analyzer — ${data.project ?? "sessions"}`;
   renderSessionList();
 }
 
@@ -229,6 +229,13 @@ function renderTopbar() {
   tabs.innerHTML = "";
   for (const a of v.agents) {
     const t = el("span", "agent-tab" + (a.id === state.agent ? " active" : ""), a.label);
+    // Tooltip: tabs only show "s1"; spell out who each sub-agent is so identical
+    // openings don't read as "nothing happened" when you switch.
+    t.dataset.tip =
+      a.id === "main"
+        ? "Main agent — the top-level session you typed into"
+        : `${a.description ?? a.type ?? "Sub-agent"} · ${a.loops} loop${a.loops === 1 ? "" : "s"}` +
+          (a.spawnedAtMainTurn ? ` · spawned at main loop ${a.spawnedAtMainTurn}` : "");
     t.onclick = () => switchAgent(a.id);
     tabs.appendChild(t);
   }
@@ -420,7 +427,7 @@ function toolCard(tc) {
 
 // ── context drawer ────────────────────────────────────────────────────────────
 // Clicking a loop opens the full cumulative prompt the model saw before it — the
-// web analogue of `csa context <turn> --mode full`.
+// web analogue of `claude-analyzer context <turn> --mode full`.
 
 const ctxState = { turn: null, mode: "full" };
 

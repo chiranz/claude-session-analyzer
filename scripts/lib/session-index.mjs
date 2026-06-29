@@ -148,7 +148,7 @@ export function indexSessions(projectDir, opts = {}) {
  * Select a single session for the report commands (spec §5, §9.5–9.6).
  *
  * `selector` (from -s/--session) is either the stable session number shown in
- * `csa ls` (a plain integer, assigned by creation order) or a partial-UUID
+ * `claude-analyzer ls` (a plain integer, assigned by creation order) or a partial-UUID
  * prefix. A bare integer matches by number; anything with a non-digit is a
  * prefix. `latest` falls back to the newest session.
  *
@@ -162,7 +162,7 @@ export function selectSession(projectDir, { selector, latest } = {}) {
   if (selector !== undefined && selector !== null && selector !== "") {
     const value = String(selector);
     if (/^\d+$/.test(value)) {
-      // Match the STABLE creation-order number shown in `csa ls`, not a row position.
+      // Match the STABLE creation-order number shown in `claude-analyzer ls`, not a row position.
       const match = sessions.find((s) => s.num === Number(value));
       if (!match) return { ok: false, code: "INDEX_OUT_OF_RANGE", value, max: sessions.length };
       return { ok: true, session: match, sessions };

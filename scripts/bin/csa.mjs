@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * csa — Claude Session Analyzer CLI.
+ * claude-analyzer — Claude Session Analyzer CLI.
  *
  * Library does the work; this file only parses args, dispatches, and prints.
  * stdout = human output, stderr = errors. Exit codes: 0 ok, 1 user error,
@@ -56,7 +56,7 @@ function failResolution(res) {
     process.stderr.write(
       `Error: Ambiguous project match (${res.candidates.length} folders contain sessions with matching cwd).\n\n` +
         res.candidates.map((c, i) => `  ${i + 1}. ${c}`).join("\n") +
-        `\n\nUse: csa --project /exact/root <command>\n`
+        `\n\nUse: claude-analyzer --project /exact/root <command>\n`
     );
   } else {
     const tried = res.tried ? res.tried.join(", ") : "encode(cwd) and parent directories";
@@ -66,7 +66,7 @@ function failResolution(res) {
         `  tried:     ${tried}\n` +
         `  expected:  ${tildify(res.root)}/-Users-you-...\n\n` +
         `Start Claude Code once in this repo, or pass:\n` +
-        `  csa --project /path/to/repo <command>\n`
+        `  claude-analyzer --project /path/to/repo <command>\n`
     );
   }
   process.exit(1);
@@ -91,22 +91,22 @@ function failSelection(sel, res) {
     case "NO_SELECTION":
       process.stderr.write(
         `Error: No session selected.\n\n` +
-          `  Use: csa --session <id|index> <command>\n` +
-          `   Or: csa --latest <command>\n` +
-          `   Or: csa   (interactive)\n`
+          `  Use: claude-analyzer --session <id|index> <command>\n` +
+          `   Or: claude-analyzer --latest <command>\n` +
+          `   Or: claude-analyzer   (interactive)\n`
       );
       break;
     case "NOT_FOUND":
       process.stderr.write(
         `Error: Session not found: "${sel.value}"\n\n` +
           `  Available: ${sel.available.join(", ")}\n` +
-          `  Or run: csa sessions\n`
+          `  Or run: claude-analyzer sessions\n`
       );
       break;
     case "INDEX_OUT_OF_RANGE":
       process.stderr.write(
         `Error: Session index ${sel.value} out of range (1–${sel.max}).\n\n` +
-          `  Run: csa sessions\n`
+          `  Run: claude-analyzer sessions\n`
       );
       break;
     case "AMBIGUOUS_SESSION":
@@ -149,7 +149,7 @@ function failUnknownAgent(s, agent, sessionId) {
   process.stderr.write(
     `Error: Unknown agent: "${agent}"\n\n` +
       `  Available: ${agentList(s)}\n` +
-      `  Try: csa --session ${sessionId.slice(0, 8)} spawns\n`
+      `  Try: claude-analyzer --session ${sessionId.slice(0, 8)} spawns\n`
   );
   process.exit(1);
 }
@@ -223,7 +223,7 @@ function cmdSessions(flags) {
       align: ["right", "left", "right", "right", "left"],
     }) + "\n"
   );
-  process.stdout.write(`\nPick by the # above:  csa loops -s 2   (or just  csa loops  for the latest)\n`);
+  process.stdout.write(`\nPick by the # above:  claude-analyzer loops -s 2   (or just  claude-analyzer loops  for the latest)\n`);
 }
 
 function cmdSummary(flags) {
@@ -448,7 +448,7 @@ function cmdSpawns(flags) {
   });
 
   process.stdout.write(blocks.join("\n\n") + "\n");
-  process.stdout.write(`\nDrill in:  csa context 1 -a ${data[0].handle ?? "s1"}   (its first loop)\n`);
+  process.stdout.write(`\nDrill in:  claude-analyzer context 1 -a ${data[0].handle ?? "s1"}   (its first loop)\n`);
 }
 
 function cmdPrompts(flags) {
@@ -459,7 +459,7 @@ function cmdPrompts(flags) {
     const n = Number(flags.segment);
     prompts = prompts.filter((p) => p.segment === n);
     if (prompts.length === 0) {
-      process.stderr.write(`Error: Segment ${flags.segment} not found.\n\n  Run: csa --session ${session.sessionId.slice(0, 8)} prompts\n`);
+      process.stderr.write(`Error: Segment ${flags.segment} not found.\n\n  Run: claude-analyzer --session ${session.sessionId.slice(0, 8)} prompts\n`);
       process.exit(1);
     }
   }
@@ -541,7 +541,7 @@ function cmdTree(flags) {
   });
   if (turns.length === 0) out.push("(no sub-agents spawned)");
   process.stdout.write(out.join("\n") + "\n");
-  if (turns.length) process.stdout.write(`\nDrill in:  csa loops -a s1   ·   csa context 1 -a s1\n`);
+  if (turns.length) process.stdout.write(`\nDrill in:  claude-analyzer loops -a s1   ·   claude-analyzer context 1 -a s1\n`);
 }
 
 /** Human chars: 2765 → "2.7k chars". */
@@ -554,7 +554,7 @@ function loadContext(flags, positionals, mode) {
   const turnArg = positionals[1];
   const turn = Number(turnArg);
   if (turnArg === undefined || !Number.isInteger(turn)) {
-    process.stderr.write(`Error: This command needs a turn number.\n\n  Try: csa --session <id> ${positionals[0]} 1\n`);
+    process.stderr.write(`Error: This command needs a turn number.\n\n  Try: claude-analyzer --session <id> ${positionals[0]} 1\n`);
     process.exit(1);
   }
   const { session } = mustSelect(flags);
@@ -570,7 +570,7 @@ function loadContext(flags, positionals, mode) {
       `Error: Turn ${turn} not found.\n\n` +
         `  Agent: ${agent}\n` +
         `  Max turn: ${result.maxTurn}\n` +
-        `  Try: csa --session ${session.sessionId.slice(0, 8)} turns\n`
+        `  Try: claude-analyzer --session ${session.sessionId.slice(0, 8)} turns\n`
     );
     process.exit(1);
   }
@@ -651,7 +651,7 @@ async function cmdServe(flags) {
   });
 
   process.stdout.write(
-    `csa serve — ${projectName}\n` +
+    `claude-analyzer serve — ${projectName}\n` +
       `  ${res.sessions} session${res.sessions === 1 ? "" : "s"} · ${tildify(res.projectDir)}\n\n` +
       `  Open:  ${url}\n` +
       (flags["no-open"] ? "" : `  (opening in your default browser…)\n`) +
@@ -664,28 +664,28 @@ async function cmdServe(flags) {
 
 function printUsage() {
   process.stdout.write(
-    `csa — Claude Session Analyzer\n` +
+    `claude-analyzer — Claude Session Analyzer\n` +
       `Review Claude Code sessions for the project in your current folder.\n\n` +
       `Common commands (operate on the latest session by default):\n` +
-      `  csa                   List sessions here (same as 'csa ls')\n` +
-      `  csa ls                List sessions, newest first, numbered 1,2,3…\n` +
-      `  csa summary           Overview of the latest session\n` +
-      `  csa loops             How many LLM loops it ran\n` +
-      `  csa turns             Per-turn table (model, stop reason, tools)\n` +
-      `  csa tree              Session as a tree: main + sub-agents it spawned\n` +
-      `  csa spawns            Sub-agents it launched (task given → answer returned)\n` +
-      `  csa prompts           Your messages to it (typed + queued)\n` +
-      `  csa context <turn>    What the model saw before a turn + its reply\n` +
-      `  csa serve             Open a web UI to click through sessions visually\n\n` +
+      `  claude-analyzer                   List sessions here (same as 'claude-analyzer ls')\n` +
+      `  claude-analyzer ls                List sessions, newest first, numbered 1,2,3…\n` +
+      `  claude-analyzer summary           Overview of the latest session\n` +
+      `  claude-analyzer loops             How many LLM loops it ran\n` +
+      `  claude-analyzer turns             Per-turn table (model, stop reason, tools)\n` +
+      `  claude-analyzer tree              Session as a tree: main + sub-agents it spawned\n` +
+      `  claude-analyzer spawns            Sub-agents it launched (task given → answer returned)\n` +
+      `  claude-analyzer prompts           Your messages to it (typed + queued)\n` +
+      `  claude-analyzer context <turn>    What the model saw before a turn + its reply\n` +
+      `  claude-analyzer serve             Open a web UI to click through sessions visually\n\n` +
       `Pick a different session with -s, or drill into a sub-agent with -a:\n` +
-      `  csa loops -s 3        Loops of session #3 (number from 'csa ls')\n` +
-      `  csa loops -a s1       Drill into sub-agent s1 (handle from 'csa tree'/'spawns')\n` +
-      `  csa context 5 -a s1   Turn 5 of sub-agent s1\n` +
-      `  csa turns --tokens    Per-loop context size — watch for context rot\n\n` +
+      `  claude-analyzer loops -s 3        Loops of session #3 (number from 'claude-analyzer ls')\n` +
+      `  claude-analyzer loops -a s1       Drill into sub-agent s1 (handle from 'claude-analyzer tree'/'spawns')\n` +
+      `  claude-analyzer context 5 -a s1   Turn 5 of sub-agent s1\n` +
+      `  claude-analyzer turns --tokens    Per-loop context size — watch for context rot\n\n` +
       `Advanced:\n` +
       `  export-prompt <turn>  Full cumulative prompt (stdout; --out FILE to write)\n` +
       `  serve [--port N]      Web UI for this project (--no-open to skip browser)\n` +
-      `  where                 Show how csa found this project (debug)\n` +
+      `  where                 Show how claude-analyzer found this project (debug)\n` +
       `  -s, --session <n|id>  Select session by list number or UUID prefix\n` +
       `  -a, --agent main|s1|<id>  loops/turns/context: focus main or a sub-agent\n` +
       `  --project <path>      Use another repo instead of the current folder\n` +
@@ -757,11 +757,11 @@ function main() {
         });
         break;
       case undefined:
-        // Bare `csa` lists the folder's sessions — the most common thing.
+        // Bare `claude-analyzer` lists the folder's sessions — the most common thing.
         cmdSessions(flags);
         break;
       default:
-        process.stderr.write(`Error: Unknown command: ${command}\n\nRun: csa --help\n`);
+        process.stderr.write(`Error: Unknown command: ${command}\n\nRun: claude-analyzer --help\n`);
         process.exit(1);
     }
   } catch (err) {

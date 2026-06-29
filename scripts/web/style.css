@@ -1,4 +1,4 @@
-/* csa session viewer — Dark IDE theme.
+/* claude-analyzer session viewer — Dark IDE theme.
    A calm, low-contrast surface with syntax-tinted accents so each kind of event
    (thinking, tools, results, errors, sub-agents) reads at a glance. */
 
@@ -116,6 +116,24 @@ body {
 }
 .agent-tab:hover { color: var(--text); }
 .agent-tab.active { color: var(--bg); background: var(--accent); font-weight: 600; }
+
+/* hover tooltip naming each agent (anchored to the tab's right edge so the
+   rightmost tabs don't clip off-screen) */
+.agent-tab { position: relative; }
+.agent-tab[data-tip]::after {
+  content: attr(data-tip);
+  position: absolute; top: calc(100% + 9px); right: 0;
+  width: max-content; max-width: 280px;
+  background: var(--panel-2); color: var(--text);
+  border: 1px solid var(--border-2); border-radius: 8px;
+  padding: 7px 11px; font-family: var(--sans); font-size: 12px; line-height: 1.45;
+  white-space: normal; text-align: left;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.45);
+  opacity: 0; transform: translateY(-3px); pointer-events: none;
+  transition: opacity .12s ease, transform .12s ease;
+  z-index: 60;
+}
+.agent-tab[data-tip]:hover::after { opacity: 1; transform: translateY(0); }
 
 .stage { overflow-y: auto; padding: 26px 0 120px; flex: 1; min-height: 0; }
 .transcript { max-width: 880px; margin: 0 auto; padding: 0 28px; }

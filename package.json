@@ -4,7 +4,7 @@
   "description": "Browse and analyze Claude Code sessions from your terminal or a local web UI — finds the right session folder from your current directory, no UUIDs to memorize.",
   "type": "module",
   "bin": {
-    "csa": "scripts/bin/csa.mjs"
+    "claude-analyzer": "scripts/bin/csa.mjs"
   },
   "files": [
     "scripts",

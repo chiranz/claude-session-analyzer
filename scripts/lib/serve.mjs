@@ -1,5 +1,5 @@
 /**
- * `csa serve` — a tiny zero-dependency HTTP server that opens a web UI for
+ * `claude-analyzer serve` — a tiny zero-dependency HTTP server that opens a web UI for
  * browsing the sessions in one Claude project. It reuses the same lib the CLI
  * uses (indexSessions, loadSession, buildLoopReport, extractPrompts) and adds
  * the transcript shape the UI renders. No frameworks, no build step.
@@ -93,7 +93,7 @@ function buildSessionView(session, num) {
 
 /**
  * The full cumulative prompt the model saw before one loop (the web analogue of
- * `csa context <turn> --mode full`), or the per-loop delta. Each message is
+ * `claude-analyzer context <turn> --mode full`), or the per-loop delta. Each message is
  * flattened to plain text so the UI can render and size it.
  */
 function buildContextView(session, turn, agent, mode) {
