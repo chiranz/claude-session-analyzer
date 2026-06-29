@@ -1,16 +1,44 @@
 {
   "name": "claude-session-analyzer",
-  "version": "0.1.0",
-  "description": "Review Claude Code sessions from your terminal, using your current working directory to find the right session folder.",
+  "version": "0.2.0",
+  "description": "Browse and analyze Claude Code sessions from your terminal or a local web UI — finds the right session folder from your current directory, no UUIDs to memorize.",
   "type": "module",
   "bin": {
     "csa": "scripts/bin/csa.mjs"
   },
+  "files": [
+    "scripts",
+    "README.md",
+    "LICENSE"
+  ],
   "scripts": {
-    "test": "node --test"
+    "test": "node --test",
+    "serve": "node scripts/bin/csa.mjs serve"
   },
   "engines": {
     "node": ">=18"
   },
-  "license": "MIT"
+  "keywords": [
+    "claude",
+    "claude-code",
+    "anthropic",
+    "cli",
+    "sessions",
+    "transcript",
+    "analyzer",
+    "llm",
+    "agent",
+    "debugging",
+    "context-rot"
+  ],
+  "author": "Chiranjibi Poudyal",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/chiranz/claude-session-analyzer.git"
+  },
+  "homepage": "https://github.com/chiranz/claude-session-analyzer#readme",
+  "bugs": {
+    "url": "https://github.com/chiranz/claude-session-analyzer/issues"
+  }
 }
