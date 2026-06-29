@@ -15,8 +15,8 @@ import {
 
 test("encodeProjectPath: slashes, spaces, ~ and _ all become -", () => {
   assert.equal(
-    encodeProjectPath("/Users/chiranjibipoudyal/programming/learn/WETH10"),
-    "-Users-chiranjibipoudyal-programming-learn-WETH10"
+    encodeProjectPath("/Users/you/programming/learn/WETH10"),
+    "-Users-you-programming-learn-WETH10"
   );
 });
 
