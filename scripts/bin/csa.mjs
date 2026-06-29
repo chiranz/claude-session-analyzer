@@ -472,6 +472,17 @@ function loadContext(flags, positionals, mode) {
   return { session, result, agent };
 }
 
+/** Print this turn's assistant output (text + tool calls), trimmed for the terminal. */
+function writeAssistantResponse(result) {
+  if (!result.response) return;
+  process.stdout.write(`\n--- Assistant response (turn ${result.turn}) ---\n\n`);
+  process.stdout.write(result.response.slice(0, 3000));
+  if (result.response.length > 3000) {
+    process.stdout.write("\n… (truncated; use: export-prompt " + result.turn + " --include-response --out FILE)");
+  }
+  process.stdout.write("\n");
+}
+
 function cmdContext(flags, positionals) {
   const mode = flags.mode ?? "delta";
   const { result } = loadContext(flags, positionals, mode);
@@ -493,21 +504,16 @@ function cmdContext(flags, positionals) {
       out.push(content.length > 2000 ? content.slice(0, 2000) + "\n… (truncated; use --mode full or export-prompt)" : content);
       out.push("");
     }
-    process.stdout.write(out.join("\n") + "\n");
+    process.stdout.write(out.join("\n"));
+    writeAssistantResponse(result);
     return;
   }
 
   // full
   process.stdout.write(header + "\n");
   process.stdout.write(formatPromptMarkdown(result.fullPrompt, { includeResponse: false }));
-  if (result.response) {
-    process.stdout.write(`\n\n--- Assistant response (turn ${result.turn}) ---\n\n`);
-    process.stdout.write(result.response.slice(0, 3000));
-    if (result.response.length > 3000) {
-      process.stdout.write("\n… (truncated in terminal; use export-prompt --out for the full file)");
-    }
-    process.stdout.write("\n");
-  }
+  process.stdout.write("\n");
+  writeAssistantResponse(result);
 }
 
 function cmdExportPrompt(flags, positionals) {
@@ -539,7 +545,7 @@ function printUsage() {
       `  csa turns             Per-turn table (model, stop reason, tools)\n` +
       `  csa spawns            Sub-agents it launched\n` +
       `  csa prompts           Your messages to it (typed + queued)\n` +
-      `  csa context <turn>    What the model saw before a turn\n\n` +
+      `  csa context <turn>    What the model saw before a turn + its reply\n\n` +
       `Pick a different session with -s and the number from 'csa ls':\n` +
       `  csa loops -s 3        Loops of session #3\n` +
       `  csa context 5 -s 3    Turn 5 of session #3\n\n` +

@@ -104,6 +104,14 @@ test("context --mode full renders the cumulative prompt", () => {
   assert.match(r.stdout, /Messages \(full cumulative conversation\)/);
 });
 
+test("context (delta) also shows the model's response for that turn", () => {
+  const dir = makeProjectDir();
+  const r = run(["--session", "1", "context", "1"], dir);
+  assert.equal(r.status, 0);
+  assert.match(r.stdout, /Assistant response \(turn 1\)/);
+  assert.match(r.stdout, /Done thing/); // the assistant's text for turn 1
+});
+
 test("context out-of-range turn exits 1 with a turns hint", () => {
   const dir = makeProjectDir();
   const r = run(["--session", "1", "context", "99"], dir);
