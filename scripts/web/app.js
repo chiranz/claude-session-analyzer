@@ -16,6 +16,8 @@ const state = {
   sessionId: null,
   view: null, // current session payload
   agent: "main",
+  groups: null, // prompt-rooted grouping of the main timeline
+  spike: null,
 };
 
 // ── helpers ───────────────────────────────────────────────────────────────────
@@ -156,62 +158,151 @@ function renderSessionList() {
   }
 }
 
+/** The separate "Agents" rail list is now folded into the prompt Outline and the
+ *  topbar tabs, so there's a single place to see the agent tree. */
 function renderAgents() {
-  const v = state.view;
-  const section = $("#agents-section");
-  const ul = $("#agent-list");
-  ul.innerHTML = "";
-  for (const a of v.agents) {
-    const li = el("li", "agent-item");
-    li.dataset.id = a.id;
-    if (a.id !== "main") li.classList.add("indent");
-    if (a.id === state.agent) li.classList.add("active");
-    const main = el("div", "li-main");
-    main.appendChild(el("span", "agent-dot", a.id === "main" ? "●" : "↳"));
-    main.appendChild(el("span", "li-title", a.label + (a.id === "main" ? "" : ` · ${a.description ?? a.type ?? ""}`)));
-    li.appendChild(main);
-    li.appendChild(el("div", "li-sub",
-      `${a.loops} loops${a.spawnedAtMainTurn ? ` · main #${a.spawnedAtMainTurn}` : ""}`));
-    li.onclick = () => switchAgent(a.id);
-    ul.appendChild(li);
-  }
-  section.hidden = false;
+  $("#agents-section").hidden = true;
 }
 
-function renderJump() {
+/** Look up an agent's metadata by handle ("main", "s1", …). */
+function agentByHandle(id) {
+  return (state.view.agents || []).find((a) => a.id === id) || null;
+}
+
+/**
+ * Partition the main timeline into prompt-rooted groups: each user prompt (typed
+ * or queued) heads the run of loops it triggered. This is the top of the tree the
+ * UI renders — "what did the agent do in response to this message".
+ */
+function buildGroups() {
+  const steps = state.view.transcripts.main ?? [];
+  const segs = (state.view.segments ?? [])
+    .filter((s) => s.turn != null)
+    .sort((a, b) => a.turn - b.turn);
+  const segForTurn = (turn) => {
+    let found = null;
+    for (const s of segs) {
+      if (s.turn <= turn) found = s;
+      else break;
+    }
+    return found;
+  };
+  const groups = [];
+  let cur = null;
+  for (const st of steps) {
+    const seg = segForTurn(st.turn);
+    const key = seg ? "seg-" + seg.segment : "__pre__";
+    if (!cur || cur.key !== key) {
+      cur = { key, seg, steps: [], spawns: [] };
+      groups.push(cur);
+    }
+    cur.steps.push(st);
+    for (const tc of st.toolCalls || []) {
+      if (tc.spawnHandle && (tc.name === "Agent" || tc.name === "Task")) cur.spawns.push(tc.spawnHandle);
+    }
+  }
+  return groups;
+}
+
+// ── rail outline (the prompt tree) ────────────────────────────────────────────
+
+function renderOutline() {
   const section = $("#jump-section");
   const ul = $("#jump-list");
+  const title = section.querySelector(".rail-title");
+  if (title) title.textContent = "Outline";
   ul.innerHTML = "";
-  // Prompts only make sense against the main timeline.
-  if (state.agent !== "main") { section.hidden = true; return; }
+
   const segs = state.view.segments ?? [];
   if (!segs.length) { section.hidden = true; return; }
+
+  const groups = state.groups || buildGroups();
+  const spawnsBySeg = new Map();
+  for (const g of groups) if (g.seg) spawnsBySeg.set(g.seg.segment, g.spawns);
+
   for (const seg of segs) {
-    const li = el("li", "jump-item" + (seg.kind === "queued" ? " queued" : ""));
+    const li = el("li", "jump-item outline-prompt" + (seg.kind === "queued" ? " queued" : ""));
+    li.dataset.seg = seg.segment;
     const main = el("div", "li-main");
     main.appendChild(el("span", "li-num", String(seg.segment)));
     main.appendChild(el("span", "li-title", seg.content));
     li.appendChild(main);
-    li.onclick = () => {
-      const target = document.getElementById("seg-" + seg.segment);
-      if (target) target.scrollIntoView({ block: "start" });
-    };
+    li.onclick = () => jumpToTurn(seg.segment);
     ul.appendChild(li);
+
+    for (const h of spawnsBySeg.get(seg.segment) || []) {
+      const a = agentByHandle(h);
+      const sli = el("li", "jump-item outline-sub");
+      const m = el("div", "li-main");
+      m.appendChild(el("span", "agent-dot", "↳"));
+      m.appendChild(el("span", "li-num", h));
+      m.appendChild(el("span", "li-title", a?.description || a?.type || "sub-agent"));
+      sli.appendChild(m);
+      sli.onclick = () => switchAgent(h);
+      ul.appendChild(sli);
+    }
   }
   section.hidden = false;
 }
 
+function jumpToTurn(segment) {
+  if (state.agent !== "main") switchAgent("main");
+  requestAnimationFrame(() => {
+    const target = document.getElementById("turn-" + segment);
+    if (!target) return;
+    target.querySelector("details.turn-fold")?.setAttribute("open", "");
+    target.scrollIntoView({ block: "start" });
+  });
+}
+
+// ── scroll-spy: keep the outline in sync with what's on screen ─────────────────
+
+let spyHandler = null;
+function setupScrollSpy() {
+  const stage = $("#stage");
+  if (spyHandler) stage.removeEventListener("scroll", spyHandler);
+  const items = [...document.querySelectorAll(".outline-prompt")];
+  const sections = items.map((li) => document.getElementById("turn-" + li.dataset.seg));
+  spyHandler = () => {
+    const stageTop = stage.getBoundingClientRect().top;
+    let active = 0;
+    sections.forEach((s, i) => {
+      if (s && s.getBoundingClientRect().top - stageTop <= 96) active = i;
+    });
+    items.forEach((li, i) => li.classList.toggle("active", i === active));
+  };
+  stage.addEventListener("scroll", spyHandler, { passive: true });
+  spyHandler();
+}
+
 // ── topbar ────────────────────────────────────────────────────────────────────
+
+function loopDomId(agentId, turn) {
+  return "loop-" + (agentId === "main" ? "" : agentId + "-") + turn;
+}
 
 function renderTopbar() {
   const v = state.view;
   const crumbs = $("#crumbs");
-  crumbs.innerHTML =
-    `<b>#${v.summary.num}</b>` +
-    `<span class="sep">/</span>` +
-    `<span>${esc(state.agent)}</span>` +
-    `<span class="sep">·</span>` +
-    `<span>${v.summary.combined} loops</span>`;
+  crumbs.innerHTML = "";
+  const add = (html) => {
+    const s = el("span");
+    s.innerHTML = html;
+    crumbs.appendChild(s);
+  };
+
+  add(`<b>#${v.summary.num}</b>`);
+  crumbs.appendChild(el("span", "sep", "/"));
+  if (state.agent === "main") {
+    add(`main <span class="crumb-dim">· ${v.summary.mainLoops} loops</span>`);
+  } else {
+    const a = agentByHandle(state.agent);
+    const back = el("span", "crumb-link", "main");
+    back.onclick = () => switchAgent("main");
+    crumbs.appendChild(back);
+    crumbs.appendChild(el("span", "sep", "›"));
+    add(`${esc(state.agent)} <span class="crumb-dim">· ${a?.loops ?? "?"} loops</span>`);
+  }
 
   const sp = state.spike;
   if (sp && sp.maxJumpTurn) {
@@ -219,7 +310,7 @@ function renderTopbar() {
     const jump = el("span", "spike-jump", `▲ spike @ loop ${sp.maxJumpTurn} (+${ktok(sp.maxJump)})`);
     jump.title = "Biggest context jump loop-over-loop — where rot sets in. Click to jump.";
     jump.onclick = () => {
-      const t = document.getElementById("loop-" + sp.maxJumpTurn);
+      const t = document.getElementById(loopDomId(state.agent, sp.maxJumpTurn));
       if (t) t.scrollIntoView({ block: "center" });
     };
     crumbs.appendChild(jump);
@@ -272,22 +363,17 @@ function computeSpike(steps) {
 }
 
 function renderSession() {
-  const steps = state.view.transcripts[state.agent] ?? [];
+  const agent = state.agent;
+  const steps = state.view.transcripts[agent] ?? [];
   state.spike = computeSpike(steps);
 
   renderTopbar();
-  renderJump();
+  if (agent === "main") state.groups = buildGroups();
+  renderOutline();
 
   const stage = $("#stage");
   stage.innerHTML = "";
   const wrap = el("div", "transcript");
-
-  const segByTurn = new Map();
-  if (state.agent === "main") {
-    for (const seg of state.view.segments ?? []) {
-      if (seg.turn != null && !segByTurn.has(seg.turn)) segByTurn.set(seg.turn, seg);
-    }
-  }
 
   if (!steps.length) {
     wrap.appendChild(el("div", "empty", "No loops recorded for this agent."));
@@ -295,26 +381,92 @@ function renderSession() {
     return;
   }
 
-  for (const step of steps) {
-    // A typed/queued prompt that opens this loop gets a prominent block + anchor.
-    const seg = segByTurn.get(step.turn);
-    if (seg) wrap.appendChild(promptBlock(seg));
-    wrap.appendChild(loopCard(step));
+  if (agent === "main") {
+    // Prompt-rooted tree: each user message heads the loops it triggered.
+    for (const g of state.groups) wrap.appendChild(turnSection(g));
+  } else {
+    // Focus mode: one sub-agent's timeline, with a link back to where it spawned.
+    wrap.appendChild(focusHeader(agent));
+    const spine = el("div", "loop-spine");
+    for (const step of steps) {
+      spine.appendChild(loopCard(step, { agentId: agent, deltas: state.spike.deltas, spikeTurn: state.spike.maxJumpTurn }));
+    }
+    wrap.appendChild(spine);
   }
   stage.appendChild(wrap);
+  setupScrollSpy();
 }
 
-function promptBlock(seg) {
-  const b = el("div", "prompt-block" + (seg.kind === "queued" ? " queued" : ""));
-  b.id = "seg-" + seg.segment;
-  b.appendChild(el("div", "who", seg.kind === "queued" ? "queued" : "you"));
-  b.appendChild(el("div", "body", seg.content));
-  return b;
+/** One collapsible "turn": a user prompt + the linked run of loops it triggered. */
+function turnSection(g) {
+  const sec = el("section", "turn");
+  sec.id = g.seg ? "turn-" + g.seg.segment : "turn-pre";
+
+  const details = el("details", "turn-fold");
+  details.open = true;
+
+  const summary = el("summary", "turn-head" + (g.seg?.kind === "queued" ? " queued" : ""));
+  summary.appendChild(el("span", "twist", "▾"));
+  summary.appendChild(el("span", "turn-who", g.seg ? (g.seg.kind === "queued" ? "queued" : "you") : "session start"));
+  const preview = g.seg ? g.seg.content : "loops before the first typed prompt";
+  summary.appendChild(el("span", "turn-prompt", preview));
+  summary.appendChild(turnStats(g));
+  details.appendChild(summary);
+
+  const body = el("div", "turn-body");
+  if (g.seg) body.appendChild(el("div", "turn-prompt-full", g.seg.content));
+  const spine = el("div", "loop-spine");
+  for (const step of g.steps) {
+    spine.appendChild(loopCard(step, { agentId: "main", deltas: state.spike.deltas, spikeTurn: state.spike.maxJumpTurn }));
+  }
+  body.appendChild(spine);
+  details.appendChild(body);
+
+  sec.appendChild(details);
+  return sec;
 }
 
-function loopCard(step) {
+/** At-a-glance summary of one turn: loop range, tool/spawn/error counts. */
+function turnStats(g) {
+  const wrap = el("span", "turn-stats");
+  const first = g.steps[0]?.turn;
+  const last = g.steps.at(-1)?.turn;
+  wrap.appendChild(el("span", "ts-loops", first === last ? `loop ${first}` : `loops ${first}–${last}`));
+  let tools = 0;
+  let errors = 0;
+  for (const s of g.steps) for (const tc of s.toolCalls || []) { tools++; if (tc.result?.isError) errors++; }
+  if (tools) wrap.appendChild(el("span", "ts-chip", `${tools} tool${tools === 1 ? "" : "s"}`));
+  if (g.spawns.length) wrap.appendChild(el("span", "ts-chip sub", `${g.spawns.length} sub-agent${g.spawns.length === 1 ? "" : "s"}`));
+  if (errors) wrap.appendChild(el("span", "ts-chip err", `${errors} error${errors === 1 ? "" : "s"}`));
+  return wrap;
+}
+
+/** Header shown when a single sub-agent is opened full-screen (via tab/outline). */
+function focusHeader(id) {
+  const a = agentByHandle(id);
+  const bar = el("div", "focus-bar");
+  const back = el("span", "focus-back");
+  back.textContent = a?.spawnedAtMainTurn ? `← back to main · loop ${a.spawnedAtMainTurn}` : "← back to main";
+  back.onclick = () => {
+    const at = a?.spawnedAtMainTurn;
+    switchAgent("main");
+    if (at) requestAnimationFrame(() => document.getElementById(loopDomId("main", at))?.scrollIntoView({ block: "center" }));
+  };
+  bar.appendChild(back);
+  const label = el("span", "focus-label");
+  label.innerHTML = `<b>${esc(id)}</b> <span class="crumb-dim">${esc(a?.description || a?.type || "sub-agent")}</span>`;
+  bar.appendChild(label);
+  return bar;
+}
+
+function loopCard(step, opts = {}) {
+  const agentId = opts.agentId || "main";
+  const deltas = opts.deltas;
+  const spikeTurn = opts.spikeTurn;
+
   const card = el("div", "loop");
-  card.id = "loop-" + step.turn;
+  card.id = loopDomId(agentId, step.turn);
+  card.dataset.turn = step.turn;
 
   const head = el("div", "loop-head clickable");
   head.title = "View the full context the model saw before this loop";
@@ -324,8 +476,8 @@ function loopCard(step) {
   if (step.stopReason) head.appendChild(el("span", "meta", "· " + step.stopReason));
 
   const right = el("span", "head-right");
-  const delta = state.spike?.deltas?.get(step.turn) ?? 0;
-  const isSpike = state.spike?.maxJumpTurn === step.turn;
+  const delta = deltas?.get(step.turn) ?? 0;
+  const isSpike = spikeTurn != null && spikeTurn === step.turn;
   if (isSpike) {
     card.classList.add("spike");
     right.appendChild(el("span", "spike-badge", `▲ +${ktok(delta)} spike`));
@@ -336,21 +488,23 @@ function loopCard(step) {
   if (ctx) right.appendChild(el("span", "ctx", ktok(ctx) + " ctx"));
   right.appendChild(el("span", "open-ctx", "context ⛶"));
   head.appendChild(right);
-  head.onclick = () => openContext(step.turn);
+  head.onclick = () => openContext(step.turn, ctxState.mode, agentId);
   card.appendChild(head);
+
+  const bodyWrap = el("div", "loop-content");
 
   // Non-prompt context that arrived this loop (attachments, injected user msgs).
   for (const inp of step.inputs) {
-    if (inp.role === "user" && !inp.isMeta && !inp.kind) continue; // shown as prompt block
+    if (inp.role === "user" && !inp.isMeta && !inp.kind) continue; // shown as the turn prompt
     const label = inp.role === "attachment" ? "context" : inp.isMeta ? "meta" : "context";
     const firstLine = (inp.content || "").split("\n")[0].slice(0, 80);
-    card.appendChild(el("span", "ctx-chip", `${label}: ${firstLine}`));
+    bodyWrap.appendChild(el("span", "ctx-chip", `${label}: ${firstLine}`));
   }
 
   // Thinking.
   if (step.thinking.length) {
     const pre = el("pre", null, step.thinking.join("\n\n"));
-    card.appendChild(fold({
+    bodyWrap.appendChild(fold({
       cls: "thinking", tag: "thinking", title: "",
       extra: bytesLabel(step.thinking.join("").length), bodyNode: pre,
     }));
@@ -360,30 +514,64 @@ function loopCard(step) {
   if (step.text && step.text.trim()) {
     const t = el("div", "assistant-text");
     t.innerHTML = renderMarkdown(step.text);
-    card.appendChild(t);
+    bodyWrap.appendChild(t);
   }
 
-  // Tool calls (with paired results) + sub-agent links.
+  // Tool calls (with paired results); sub-agent spawns nest inline (zoom in).
   for (const tc of step.toolCalls) {
     if (tc.spawnHandle && (tc.name === "Agent" || tc.name === "Task")) {
-      card.appendChild(spawnLink(tc));
+      bodyWrap.appendChild(subAgentBranch(tc));
     } else {
-      card.appendChild(toolCard(tc));
+      bodyWrap.appendChild(toolCard(tc));
     }
   }
 
+  card.appendChild(bodyWrap);
   return card;
 }
 
-function spawnLink(tc) {
-  const link = el("div", "spawn-link");
-  link.appendChild(el("span", null, "↳ open"));
-  link.appendChild(el("span", "li-num", tc.spawnHandle));
-  const desc = toolArg(tc.name, tc.input);
-  if (desc) link.appendChild(el("span", "desc", desc));
-  link.appendChild(el("span", "arrow", "→"));
-  link.onclick = () => switchAgent(tc.spawnHandle);
-  return link;
+/**
+ * A sub-agent spawned by this loop, rendered as an inline branch you can expand
+ * in place ("zoom in") — its loops appear nested, keeping the parent context on
+ * screen. "focus" still opens it full-screen for a distraction-free read.
+ */
+function subAgentBranch(tc) {
+  const handle = tc.spawnHandle;
+  const a = agentByHandle(handle);
+  const steps = state.view.transcripts[handle] ?? [];
+
+  const details = el("details", "subagent");
+  const summary = el("summary", "subagent-head");
+  summary.appendChild(el("span", "chev", "›"));
+  summary.appendChild(el("span", "sa-branch", "↳"));
+  summary.appendChild(el("span", "li-num", handle));
+  const desc = toolArg(tc.name, tc.input) || a?.description || "";
+  if (desc) summary.appendChild(el("span", "sa-desc", desc));
+  summary.appendChild(el("span", "sa-meta", `${steps.length} loop${steps.length === 1 ? "" : "s"}`));
+  const focus = el("span", "sa-focus", "focus ⤢");
+  focus.title = "Open this sub-agent full-screen";
+  focus.onclick = (e) => { e.preventDefault(); e.stopPropagation(); switchAgent(handle); };
+  summary.appendChild(focus);
+  details.appendChild(summary);
+
+  const body = el("div", "subagent-body");
+  details.appendChild(body);
+
+  // Render the sub-agent's loops lazily, the first time it's expanded.
+  details.dataset.loaded = "0";
+  details.addEventListener("toggle", () => {
+    if (!details.open || details.dataset.loaded === "1") return;
+    const spike = computeSpike(steps);
+    const spine = el("div", "loop-spine");
+    for (const s of steps) {
+      spine.appendChild(loopCard(s, { agentId: handle, deltas: spike.deltas, spikeTurn: spike.maxJumpTurn }));
+    }
+    if (!steps.length) spine.appendChild(el("div", "sa-empty", "No loops recorded for this sub-agent."));
+    body.appendChild(spine);
+    details.dataset.loaded = "1";
+  });
+
+  return details;
 }
 
 function toolCard(tc) {
@@ -429,7 +617,7 @@ function toolCard(tc) {
 // Clicking a loop opens the full cumulative prompt the model saw before it — the
 // web analogue of `claude-analyzer context <turn> --mode full`.
 
-const ctxState = { turn: null, mode: "full" };
+const ctxState = { turn: null, mode: "full", agent: "main" };
 
 function ensureDrawer() {
   let drawer = document.getElementById("drawer");
@@ -467,23 +655,24 @@ function closeContext() {
   document.body.classList.remove("drawer-open");
 }
 
-async function openContext(turn, mode = ctxState.mode) {
+async function openContext(turn, mode = ctxState.mode, agent = state.agent) {
   ctxState.turn = turn;
   ctxState.mode = mode;
+  ctxState.agent = agent;
   const drawer = ensureDrawer();
   drawer.classList.add("open");
   document.getElementById("drawer-backdrop").classList.add("open");
   document.body.classList.add("drawer-open");
 
-  $("#drawer-title").innerHTML = `<span class="dt-kind">${mode === "delta" ? "delta" : "full context"}</span> · loop ${turn} · ${esc(state.agent)}`;
+  $("#drawer-title").innerHTML = `<span class="dt-kind">${mode === "delta" ? "delta" : "full context"}</span> · loop ${turn} · ${esc(agent)}`;
   $("#drawer-body").innerHTML = `<div class="drawer-loading">Loading…</div>`;
   renderDrawerModes();
 
   try {
-    const q = new URLSearchParams({ id: state.sessionId, agent: state.agent, turn: String(turn), mode });
+    const q = new URLSearchParams({ id: state.sessionId, agent, turn: String(turn), mode });
     const r = await fetch("/api/context?" + q.toString());
     const data = await r.json();
-    if (ctxState.turn !== turn || ctxState.mode !== mode) return; // a newer click won
+    if (ctxState.turn !== turn || ctxState.mode !== mode || ctxState.agent !== agent) return; // a newer click won
     renderContext(data);
   } catch (err) {
     $("#drawer-body").innerHTML = `<div class="drawer-loading">${esc(err.message)}</div>`;
@@ -495,7 +684,7 @@ function renderDrawerModes() {
   wrap.innerHTML = "";
   for (const m of ["full", "delta"]) {
     const b = el("span", "mode-tab" + (m === ctxState.mode ? " active" : ""), m);
-    b.onclick = () => openContext(ctxState.turn, m);
+    b.onclick = () => openContext(ctxState.turn, m, ctxState.agent);
     wrap.appendChild(b);
   }
 }

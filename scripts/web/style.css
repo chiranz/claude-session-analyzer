@@ -418,6 +418,122 @@ details.fold > summary .summary-extra { margin-left: auto; color: var(--faint); 
   white-space: pre-wrap; word-break: break-word; color: var(--text);
 }
 
+/* ── prompt-rooted tree (turns → linked loops → nested sub-agents) ──────────────
+   The transcript is a tree: each user prompt heads the run of loops it triggered,
+   loops are threaded on a connective spine, and spawned sub-agents nest inline. */
+
+:root { --content-max: 980px; --gutter: 40px; }
+
+/* Left-align the column with the topbar so headers sit above their content
+   (was centered, which left the crumbs floating out of alignment). */
+.transcript { max-width: var(--content-max); margin: 0; padding: 0 32px 0 var(--gutter); }
+#topbar { padding: 0 20px 0 var(--gutter); }
+
+.crumb-link { cursor: pointer; color: var(--accent); }
+.crumb-link:hover { text-decoration: underline; }
+.crumb-dim { color: var(--faint); }
+
+/* turn = one user prompt + its loops, collapsible */
+.turn { margin: 22px 0 6px; scroll-margin-top: 12px; }
+.turn-head {
+  list-style: none; cursor: pointer;
+  display: flex; align-items: baseline; gap: 10px;
+  padding: 13px 15px; border-radius: var(--radius);
+  background: color-mix(in srgb, var(--you) 9%, var(--panel));
+  border: 1px solid color-mix(in srgb, var(--you) 30%, var(--border));
+  border-left: 3px solid var(--you);
+}
+.turn-head::-webkit-details-marker { display: none; }
+.turn-head .twist { display: inline-block; color: var(--you); font-size: 10px; transition: transform .15s ease; }
+.turn-fold:not([open]) .turn-head .twist { transform: rotate(-90deg); }
+.turn-who {
+  font-family: var(--mono); font-size: 11px; letter-spacing: .5px;
+  text-transform: uppercase; font-weight: 600; color: var(--you); flex: none;
+}
+.turn-prompt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+.turn-head.queued {
+  border-left-color: var(--sub);
+  background: color-mix(in srgb, var(--sub) 8%, var(--panel));
+  border-color: color-mix(in srgb, var(--sub) 28%, var(--border));
+}
+.turn-head.queued .turn-who, .turn-head.queued .twist { color: var(--sub); }
+
+.turn-stats { flex: none; display: flex; align-items: center; gap: 6px; }
+.ts-loops, .ts-chip {
+  font-family: var(--mono); font-size: 11px; color: var(--muted);
+  background: var(--panel); border: 1px solid var(--border);
+  padding: 1px 8px; border-radius: 999px; white-space: nowrap;
+}
+.ts-chip.sub { color: var(--sub); border-color: color-mix(in srgb, var(--sub) 40%, var(--border)); }
+.ts-chip.err { color: var(--err); border-color: color-mix(in srgb, var(--err) 45%, var(--border)); }
+
+.turn-body { padding: 4px 0 6px; }
+.turn-prompt-full {
+  white-space: pre-wrap; word-break: break-word; color: var(--text);
+  margin: 12px 4px 16px; padding-left: 12px;
+  border-left: 2px solid color-mix(in srgb, var(--you) 30%, var(--border));
+}
+
+/* the linked-list spine connecting loop → loop */
+.loop-spine { position: relative; margin-left: 6px; padding-left: 26px; }
+.loop-spine::before {
+  content: ""; position: absolute; left: 6px; top: 10px; bottom: 12px;
+  width: 2px; background: var(--border); border-radius: 2px;
+}
+.loop { position: relative; margin: 0 0 12px; }
+.loop::before {
+  content: ""; position: absolute; left: -24px; top: 13px;
+  width: 9px; height: 9px; border-radius: 50%;
+  background: var(--panel); border: 2px solid var(--border-2); z-index: 1;
+}
+.loop.spike::before { background: var(--tool); border-color: var(--tool); }
+
+/* the spine replaces the old dashed separators */
+.loop-head { border-top: none; margin-top: 0; padding: 7px 2px; }
+.loop.spike {
+  border-left: none; margin-left: 0; padding-left: 8px;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--tool) 8%, transparent), transparent 55%);
+  border-radius: 8px;
+}
+.loop.spike .loop-head { border-top: none; }
+
+/* inline sub-agent branch (zoom in without leaving the parent) */
+.subagent {
+  margin: 8px 0; border: 1px solid color-mix(in srgb, var(--sub) 35%, var(--border));
+  border-radius: 8px; background: color-mix(in srgb, var(--sub) 8%, var(--panel)); overflow: hidden;
+}
+.subagent-head {
+  list-style: none; cursor: pointer; display: flex; align-items: center; gap: 8px;
+  padding: 9px 13px; font-family: var(--mono); font-size: 12.5px; color: var(--sub); user-select: none;
+}
+.subagent-head::-webkit-details-marker { display: none; }
+.subagent-head .chev { color: var(--sub); transition: transform .15s ease; }
+.subagent[open] > .subagent-head .chev { transform: rotate(90deg); }
+.subagent-head .sa-branch { color: var(--sub); }
+.subagent-head .li-num { color: var(--sub); font-weight: 600; }
+.sa-desc { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sa-meta { color: var(--faint); margin-left: auto; flex: none; }
+.sa-focus { flex: none; color: var(--faint); border: 1px solid var(--border); border-radius: 999px; padding: 1px 8px; font-size: 11px; }
+.sa-focus:hover { color: var(--accent); border-color: var(--border-2); }
+.subagent-body { padding: 6px 12px 12px; background: var(--bg); }
+.sa-empty { color: var(--muted); font-family: var(--mono); font-size: 12px; padding: 8px 4px; }
+
+/* focus mode header (single sub-agent full-screen) */
+.focus-bar {
+  display: flex; align-items: center; gap: 14px; margin: 2px 0 18px; padding: 10px 14px;
+  border: 1px solid var(--border-2); border-radius: var(--radius); background: var(--panel);
+}
+.focus-back { cursor: pointer; color: var(--accent); font-family: var(--mono); font-size: 12.5px; flex: none; }
+.focus-back:hover { text-decoration: underline; }
+.focus-label { font-family: var(--mono); font-size: 12.5px; color: var(--sub); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* rail outline */
+.outline-prompt.active { background: var(--border); }
+.outline-prompt.active .li-title { color: var(--text); }
+.outline-sub { padding-left: 22px; }
+.outline-sub .li-title { color: var(--muted); font-size: 12px; }
+.outline-sub .li-num { color: var(--sub); }
+
 /* scrollbars */
 ::-webkit-scrollbar { width: 11px; height: 11px; }
 ::-webkit-scrollbar-thumb { background: var(--border-2); border-radius: 8px; border: 3px solid transparent; background-clip: padding-box; }
