@@ -6,12 +6,12 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 
-const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "scripts", "bin", "csa.mjs");
+const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "scripts", "bin", "agent-analyzer.mjs");
 const SESSION_ID = "12121212-3434-5656-7878-909090909090";
 
 /** A temp Claude project folder with one two-turn session. Used as CLAUDE_ANALYZER_PROJECT_DIR. */
 function makeProjectDir() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "csa-cli-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "asa-cli-"));
   const events = [
     { type: "user", uuid: "u1", parentUuid: null, promptSource: "typed", gitBranch: "main",
       cwd: "/repo", message: { content: "Do the thing" }, timestamp: "2026-06-01T00:00:00Z" },
@@ -30,7 +30,7 @@ function makeProjectDir() {
 
 /** A temp project with one session that spawns one sub-agent, with token usage. */
 function makeSpawnDir() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "csa-spawn-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "asa-spawn-"));
   const sid = "22222222-cccc-cccc-cccc-cccccccccccc";
   const TU = "toolu_kid";
   const main = [
@@ -64,7 +64,7 @@ function makeSpawnDir() {
   return dir;
 }
 
-/** Run csa; return { status, stdout, stderr } without throwing on non-zero exit. */
+/** Run the CLI; return { status, stdout, stderr } without throwing on non-zero exit. */
 function run(args, projectDir, extraEnv = {}) {
   try {
     const stdout = execFileSync("node", [BIN, ...args], {
@@ -79,7 +79,7 @@ function run(args, projectDir, extraEnv = {}) {
 
 /** A temp project with two distinguishable sessions (older + newer). */
 function makeTwoSessionDir() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "csa-cli2-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "asa-cli2-"));
   const mk = (id, content, ts) =>
     fs.writeFileSync(
       path.join(dir, `${id}.jsonl`),
@@ -184,14 +184,14 @@ test("context 5 -s 1 keeps turn positional while -s picks the session", () => {
   assert.match(r.stdout, /Turn: 2/);
 });
 
-test("bare `csa` lists sessions", () => {
+test("bare `agent-analyzer` lists sessions", () => {
   const dir = makeProjectDir();
   const r = run([], dir);
   assert.equal(r.status, 0);
   assert.match(r.stdout, /Do the thing/);
 });
 
-test("`csa ls` is an alias for sessions", () => {
+test("`ls` is an alias for sessions", () => {
   const dir = makeProjectDir();
   const r = run(["ls"], dir);
   assert.equal(r.status, 0);
@@ -199,7 +199,7 @@ test("`csa ls` is an alias for sessions", () => {
 });
 
 test("listing an empty project is not an error (exit 0)", () => {
-  const empty = fs.mkdtempSync(path.join(os.tmpdir(), "csa-cli-empty-"));
+  const empty = fs.mkdtempSync(path.join(os.tmpdir(), "asa-cli-empty-"));
   const r = run(["ls"], empty);
   assert.equal(r.status, 0);
   assert.match(r.stdout, /No sessions in this project yet/);

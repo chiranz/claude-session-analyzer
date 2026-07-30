@@ -60,7 +60,7 @@ test("projectsRoot is <claudeHome>/projects", () => {
 
 /** Build an isolated CLAUDE_HOME with given project folders + optional sessions. */
 function makeHome(projects) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), "csa-test-"));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "asa-test-"));
   const root = path.join(home, "projects");
   fs.mkdirSync(root, { recursive: true });
   for (const [folder, opts = {}] of Object.entries(projects)) {

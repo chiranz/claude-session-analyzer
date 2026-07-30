@@ -209,8 +209,21 @@ export function chainToMessages(chain) {
   return cleanMessages(messages);
 }
 
-/** System section is a disclaimer only; injectors appear once in the message stream. */
-export function estimateSystemContext(_messages) {
+/**
+ * System section is a disclaimer only; injectors appear once in the message stream.
+ *
+ * What's missing depends on the provider: Claude Code never logs its base system
+ * prompt, while Codex records the verbatim `base_instructions` in session_meta —
+ * so for Codex the system prompt below is exact, and only tool schemas are absent.
+ */
+export function estimateSystemContext(_messages, provider = "claude") {
+  if (provider === "codex") {
+    return {
+      note: "Codex logs its verbatim base_instructions in session_meta, so the system prompt below is exact. Tool JSON schemas are still not logged.",
+      missing: ["full_tool_json_schemas"],
+      parts: [],
+    };
+  }
   return {
     note: "Claude Code base system prompt is NOT logged in JSONL. Messages below are reconstructed from the parentUuid graph.",
     missing: ["claude_code_base_system_prompt", "full_tool_json_schemas"],
@@ -264,7 +277,7 @@ function contentToPlainText(content) {
     .join("\n\n");
 }
 
-export function buildFullPromptForTurn(turn, byUuid) {
+export function buildFullPromptForTurn(turn, byUuid, { provider = "claude" } = {}) {
   const candidates = [...byUuid.values()].filter(
     (e) => e.type === "assistant" && e.requestId === turn.requestId
   );
@@ -276,7 +289,7 @@ export function buildFullPromptForTurn(turn, byUuid) {
 
   const chain = buildFullPromptChain(firstEvent, byUuid);
   const messages = chainToMessages(chain);
-  const systemEstimate = estimateSystemContext(messages);
+  const systemEstimate = estimateSystemContext(messages, provider);
 
   return {
     requestId: turn.requestId,

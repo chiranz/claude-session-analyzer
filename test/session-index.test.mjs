@@ -14,7 +14,7 @@ import {
 // ── fixture builder ───────────────────────────────────────────────────────────
 
 function makeProject(sessions) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "csa-idx-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "asa-idx-"));
   for (const [id, spec] of Object.entries(sessions)) {
     const lines = (spec.events ?? []).map((e) => JSON.stringify(e)).join("\n");
     fs.writeFileSync(path.join(dir, `${id}.jsonl`), lines + "\n");
@@ -79,7 +79,7 @@ test("summarizeSession ignores meta and non-typed user events for firstPrompt", 
 });
 
 test("summarizeSession tolerates a corrupt line during listing", () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "csa-idx-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "asa-idx-"));
   fs.writeFileSync(
     path.join(dir, "s1.jsonl"),
     JSON.stringify(typed("ok", "2026-06-01T00:00:00Z")) + "\n{not json}\n"
@@ -130,7 +130,7 @@ test("indexSessions --since keeps only sessions within window", () => {
 });
 
 test("indexSessions returns [] for a directory with no jsonl", () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "csa-idx-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "asa-idx-"));
   assert.deepEqual(indexSessions(dir), []);
 });
 

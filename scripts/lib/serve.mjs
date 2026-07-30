@@ -1,11 +1,11 @@
 /**
- * `claude-analyzer serve` — a tiny zero-dependency HTTP server that opens a web UI for
+ * `agent-analyzer serve` — a tiny zero-dependency HTTP server that opens a web UI for
  * browsing the sessions in one Claude project. It reuses the same lib the CLI
  * uses (indexSessions, loadSession, buildLoopReport, extractPrompts) and adds
  * the transcript shape the UI renders. No frameworks, no build step.
  *
  * Library does the work; this file is the thin web adapter (the web analogue of
- * bin/csa.mjs). Static assets live in scripts/web/.
+ * bin/agent-analyzer.mjs). Static assets live in scripts/web/.
  */
 
 import http from "node:http";
@@ -14,10 +14,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
 
-import { indexSessions } from "./session-index.mjs";
-import { loadSession, extractPrompts, getContext } from "./session-loader.mjs";
-import { buildLoopReport } from "./loop-report.mjs";
-import { buildTranscript } from "./transcript.mjs";
+import { getProvider } from "./providers/index.mjs";
 import { contentToPlainText } from "./prompt-builder.mjs";
 
 const WEB_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "web");
@@ -41,8 +38,8 @@ function mapSegmentsToTurns(prompts, mainSteps) {
 }
 
 /** Everything the UI needs for one session, in a single response. */
-function buildSessionView(session, num) {
-  const report = buildLoopReport(session);
+function buildSessionView(pv, session, num) {
+  const report = pv.buildLoopReport(session);
 
   // Agents: main first, then sub-agents in spawn order (s1, s2, …).
   const agents = [
@@ -62,11 +59,11 @@ function buildSessionView(session, num) {
   // Build a transcript for every agent up front (one loadSession already paid for).
   const transcripts = {};
   for (const a of agents) {
-    const t = buildTranscript(session, a.id);
+    const t = pv.buildTranscript(session, a.id);
     if (t) transcripts[a.id] = t.steps;
   }
 
-  const prompts = extractPrompts(session.sessionPath);
+  const prompts = pv.extractPrompts(session.sessionPath);
   const segments = mapSegmentsToTurns(prompts, transcripts.main ?? []);
 
   const started = session.userPrompts[0]?.timestamp ?? session.main.turns[0]?.timestamp ?? null;
@@ -75,6 +72,7 @@ function buildSessionView(session, num) {
   return {
     summary: {
       num,
+      provider: pv.id,
       sessionId: session.sessionId,
       firstPrompt: prompts.find((p) => p.kind === "typed")?.content ?? null,
       started,
@@ -84,6 +82,10 @@ function buildSessionView(session, num) {
       combined: report.totals.combined,
       spawns: report.spawns,
       file: session.sessionPath,
+      // Codex records these; Claude sessions leave them null.
+      model: session.meta?.model ?? session.main.turns[0]?.model ?? null,
+      contextWindow: session.meta?.contextWindow ?? null,
+      cliVersion: session.meta?.cliVersion ?? null,
     },
     agents,
     segments,
@@ -93,12 +95,12 @@ function buildSessionView(session, num) {
 
 /**
  * The full cumulative prompt the model saw before one loop (the web analogue of
- * `claude-analyzer context <turn> --mode full`), or the per-loop delta. Each message is
+ * `agent-analyzer context <turn> --mode full`), or the per-loop delta. Each message is
  * flattened to plain text so the UI can render and size it.
  */
-function buildContextView(session, turn, agent, mode) {
+function buildContextView(pv, session, turn, agent, mode) {
   const wanted = mode === "delta" ? "delta" : "full";
-  const result = getContext(session, turn, agent, wanted);
+  const result = pv.getContext(session, turn, agent, wanted);
   if (result.error) return { error: result.error, maxTurn: result.maxTurn ?? null };
 
   const header = {
@@ -153,10 +155,10 @@ function buildContextView(session, turn, agent, mode) {
 // invalidate on mtime so repeated session opens and per-loop context clicks are
 // snappy, while a still-writing live session is reloaded when it changes.
 
-const sessionCache = new Map(); // sessionId → { match, mtimeMs, session }
+const sessionCache = new Map(); // provider:sessionId → { match, mtimeMs, session }
 
-function getLoadedSession(projectDir, id) {
-  const match = indexSessions(projectDir).find((s) => s.sessionId === id || s.sessionId.startsWith(id));
+function getLoadedSession(pv, projectDir, id) {
+  const match = pv.indexSessions(projectDir).find((s) => s.sessionId === id || s.sessionId.startsWith(id));
   if (!match) return null;
   let mtimeMs = 0;
   try {
@@ -164,10 +166,13 @@ function getLoadedSession(projectDir, id) {
   } catch {
     /* fall through to a fresh load */
   }
-  const cached = sessionCache.get(match.sessionId);
+  // Key by provider too: Claude and Codex session ids come from different
+  // namespaces and could otherwise collide in one cache.
+  const key = `${pv.id}:${match.sessionId}`;
+  const cached = sessionCache.get(key);
   if (cached && cached.mtimeMs === mtimeMs) return cached;
-  const entry = { match, mtimeMs, session: loadSession(match.file) };
-  sessionCache.set(match.sessionId, entry);
+  const entry = { match, mtimeMs, session: pv.loadSession(match.file) };
+  sessionCache.set(key, entry);
   return entry;
 }
 
@@ -200,7 +205,7 @@ function handler(ctx) {
 
     try {
       if (route === "/api/sessions") {
-        const sessions = indexSessions(ctx.projectDir).map((s) => ({
+        const sessions = ctx.pv.indexSessions(ctx.projectDir).map((s) => ({
           num: s.num,
           sessionId: s.sessionId,
           firstPrompt: s.firstPrompt,
@@ -208,10 +213,16 @@ function handler(ctx) {
           subAgents: s.subAgents,
           lastActive: s.lastActive,
           gitBranch: s.gitBranch,
+          model: s.model ?? null,
         }));
         return sendJson(res, 200, {
           project: ctx.projectName,
           projectDir: ctx.projectDir,
+          // The UI adapts its labels to these: no sub-agent tab for Codex,
+          // "reasoning summary" instead of "thinking", provider badge.
+          provider: ctx.pv.id,
+          providerLabel: ctx.pv.label,
+          capabilities: ctx.pv.capabilities,
           sessions,
         });
       }
@@ -219,9 +230,9 @@ function handler(ctx) {
       if (route === "/api/session") {
         const id = url.searchParams.get("id");
         if (!id) return sendJson(res, 400, { error: "Missing ?id=<sessionId>" });
-        const loaded = getLoadedSession(ctx.projectDir, id);
+        const loaded = getLoadedSession(ctx.pv, ctx.projectDir, id);
         if (!loaded) return sendJson(res, 404, { error: `Session not found: ${id}` });
-        return sendJson(res, 200, buildSessionView(loaded.session, loaded.match.num));
+        return sendJson(res, 200, buildSessionView(ctx.pv, loaded.session, loaded.match.num));
       }
 
       if (route === "/api/context") {
@@ -232,9 +243,9 @@ function handler(ctx) {
         if (!id || !Number.isInteger(turn)) {
           return sendJson(res, 400, { error: "Need ?id=<sessionId>&turn=<n>" });
         }
-        const loaded = getLoadedSession(ctx.projectDir, id);
+        const loaded = getLoadedSession(ctx.pv, ctx.projectDir, id);
         if (!loaded) return sendJson(res, 404, { error: `Session not found: ${id}` });
-        const view = buildContextView(loaded.session, turn, agent, mode);
+        const view = buildContextView(ctx.pv, loaded.session, turn, agent, mode);
         return sendJson(res, view.error ? 404 : 200, view);
       }
 
@@ -261,8 +272,10 @@ function openBrowser(url) {
  * Start the server. Tries `port`, walking forward if it's taken.
  * @returns {Promise<{ url: string, port: number, close: () => void }>}
  */
-export function serve({ projectDir, projectName, port = 4500, open = true, maxTries = 25 } = {}) {
-  const server = http.createServer(handler({ projectDir, projectName }));
+export function serve({ provider = "claude", projectDir, projectName, port = 4500, open = true, maxTries = 25 } = {}) {
+  const pv = getProvider(provider);
+  if (!pv) throw new Error(`Unknown provider: ${provider}`);
+  const server = http.createServer(handler({ pv, projectDir, projectName }));
 
   return new Promise((resolve, reject) => {
     let attempt = 0;

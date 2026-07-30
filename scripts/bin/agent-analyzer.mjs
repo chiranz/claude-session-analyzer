@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * claude-analyzer — Claude Session Analyzer CLI.
+ * agent-analyzer — Agent Session Analyzer CLI (Claude Code + Codex).
  *
  * Library does the work; this file only parses args, dispatches, and prints.
  * stdout = human output, stderr = errors. Exit codes: 0 ok, 1 user error,
@@ -9,20 +9,24 @@
 
 import os from "node:os";
 import path from "node:path";
-import { resolveProject } from "../lib/project-resolver.mjs";
-import { indexSessions, selectSession, truncate } from "../lib/session-index.mjs";
+import { truncate } from "../lib/session-index.mjs";
 import fs from "node:fs";
-import { loadSession, getAgentIndex, resolveAgent, getContext, extractPrompts } from "../lib/session-loader.mjs";
-import { buildLoopReport } from "../lib/loop-report.mjs";
+import { getAgentIndex, resolveAgent } from "../lib/session-loader.mjs";
 import { formatPromptMarkdown } from "../lib/prompt-builder.mjs";
 import { serve } from "../lib/serve.mjs";
 import { table, shortTime, isoSeconds, ktok } from "../lib/format/terminal.mjs";
+import { getProvider, resolveProviderName, PROVIDER_IDS } from "../lib/providers/index.mjs";
+
+// The active provider (Claude Code by default, Codex with --codex). Set once in
+// main(); every command reads its session data through this object so nothing
+// below has to know which on-disk format it is looking at.
+let PV = getProvider("claude");
 
 // ── tiny arg parser ───────────────────────────────────────────────────────────
 
 /** Split argv into { command, positionals, flags }. Flags take the next token
  *  as a value unless they are known booleans. Short flags expand to long keys. */
-const BOOLEAN_FLAGS = new Set(["--latest", "--json", "--no-pager", "--help", "--full", "--tools", "--tokens", "--include-response", "--no-open"]);
+const BOOLEAN_FLAGS = new Set(["--latest", "--json", "--no-pager", "--help", "--full", "--tools", "--tokens", "--include-response", "--no-open", "--claude", "--codex"]);
 const SHORT_VALUE = { "-s": "session", "-a": "agent" }; // -s N → session, -a s1 → agent
 
 function parseArgs(argv) {
@@ -56,7 +60,19 @@ function failResolution(res) {
     process.stderr.write(
       `Error: Ambiguous project match (${res.candidates.length} folders contain sessions with matching cwd).\n\n` +
         res.candidates.map((c, i) => `  ${i + 1}. ${c}`).join("\n") +
-        `\n\nUse: claude-analyzer --project /exact/root <command>\n`
+        `\n\nUse: agent-analyzer --project /exact/root <command>\n`
+    );
+  } else if (PV.id === "codex") {
+    // Codex stores sessions by date, not by project, so there is no folder to
+    // name — we matched on the cwd recorded inside each rollout.
+    const tried = res.tried ? res.tried.join(", ") : "session_meta.cwd match";
+    process.stderr.write(
+      `Error: No Codex sessions recorded for this directory.\n\n` +
+        `  cwd:       ${res.cwd}\n` +
+        `  tried:     ${tried}\n` +
+        `  searched:  ${tildify(res.root)}/YYYY/MM/DD/rollout-*.jsonl\n\n` +
+        `Run Codex once in this repo, or pass:\n` +
+        `  agent-analyzer --codex --project /path/to/repo <command>\n`
     );
   } else {
     const tried = res.tried ? res.tried.join(", ") : "encode(cwd) and parent directories";
@@ -66,7 +82,8 @@ function failResolution(res) {
         `  tried:     ${tried}\n` +
         `  expected:  ${tildify(res.root)}/-Users-you-...\n\n` +
         `Start Claude Code once in this repo, or pass:\n` +
-        `  claude-analyzer --project /path/to/repo <command>\n`
+        `  agent-analyzer --project /path/to/repo <command>\n` +
+        `\nLooking for Codex sessions instead? Add --codex.\n`
     );
   }
   process.exit(1);
@@ -74,9 +91,14 @@ function failResolution(res) {
 
 /** Resolve project or exit 1 with a typed error. */
 function mustResolve(flags) {
-  const res = resolveProject({ project: flags.project });
+  const res = PV.resolveProject({ project: flags.project });
   if (!res.ok) failResolution(res);
   return res;
+}
+
+/** What to call the on-disk location in output, per provider. */
+function dirLabel() {
+  return PV.id === "codex" ? "Codex sessions" : "Claude dir";
 }
 
 function failSelection(sel, res) {
@@ -84,28 +106,28 @@ function failSelection(sel, res) {
     case "NO_SESSIONS":
       process.stderr.write(
         `Error: No sessions in project folder.\n\n` +
-          `  Claude dir: ${tildify(res.projectDir)}\n` +
-          `  Hint: Run Claude Code in this repo first.\n`
+          `  ${dirLabel()}: ${tildify(res.projectDir)}\n` +
+          `  Hint: Run ${PV.label} in this repo first.\n`
       );
       break;
     case "NO_SELECTION":
       process.stderr.write(
         `Error: No session selected.\n\n` +
-          `  Use: claude-analyzer --session <id|index> <command>\n` +
-          `   Or: claude-analyzer --latest <command>\n`
+          `  Use: agent-analyzer --session <id|index> <command>\n` +
+          `   Or: agent-analyzer --latest <command>\n`
       );
       break;
     case "NOT_FOUND":
       process.stderr.write(
         `Error: Session not found: "${sel.value}"\n\n` +
           `  Available: ${sel.available.join(", ")}\n` +
-          `  Or run: claude-analyzer sessions\n`
+          `  Or run: agent-analyzer sessions\n`
       );
       break;
     case "INDEX_OUT_OF_RANGE":
       process.stderr.write(
         `Error: Session index ${sel.value} out of range (1–${sel.max}).\n\n` +
-          `  Run: claude-analyzer sessions\n`
+          `  Run: agent-analyzer sessions\n`
       );
       break;
     case "AMBIGUOUS_SESSION":
@@ -127,7 +149,7 @@ function mustSelect(flags) {
   const res = mustResolve(flags);
   const selector = flags.session;
   const latest = flags.latest || selector === undefined;
-  const sel = selectSession(res.projectDir, { selector, latest });
+  const sel = PV.selectSession(res.projectDir, { selector, latest });
   if (!sel.ok) failSelection(sel, res);
   return { res, session: sel.session };
 }
@@ -146,7 +168,7 @@ function failUnknownAgent(s, agent, sessionId) {
   process.stderr.write(
     `Error: Unknown agent: "${agent}"\n\n` +
       `  Available: ${agentList(s)}\n` +
-      `  Try: claude-analyzer --session ${sessionId.slice(0, 8)} spawns\n`
+      `  Try: agent-analyzer --session ${sessionId.slice(0, 8)} spawns\n`
   );
   process.exit(1);
 }
@@ -159,8 +181,10 @@ function cmdWhere(flags) {
     process.stdout.write(
       JSON.stringify(
         {
+          provider: PV.id,
           projectRoot: res.projectPath,
           claudeDir: res.projectDir,
+          sessionsRoot: res.projectRoot,
           resolvedVia: res.method,
           sessions: res.sessions,
         },
@@ -171,8 +195,10 @@ function cmdWhere(flags) {
     return;
   }
   process.stdout.write(
-    `Project root:  ${res.projectPath ?? "(unknown — no recorded cwd)"}\n` +
-      `Claude dir:    ${tildify(res.projectDir)}\n` +
+    `Provider:      ${PV.label}\n` +
+      `Project root:  ${res.projectPath ?? "(unknown — no recorded cwd)"}\n` +
+      // Short label here so the column lines up with the rows above it.
+      `${(PV.id === "codex" ? "Codex dir:" : "Claude dir:").padEnd(15)}${tildify(PV.id === "codex" ? res.projectRoot : res.projectDir)}\n` +
       `Resolved via:  ${res.method}\n` +
       `Sessions:      ${res.sessions} jsonl file${res.sessions === 1 ? "" : "s"}\n`
   );
@@ -181,7 +207,7 @@ function cmdWhere(flags) {
 function cmdSessions(flags) {
   const res = mustResolve(flags);
   const limit = flags.limit !== undefined ? Number(flags.limit) : undefined;
-  const sessions = indexSessions(res.projectDir, {
+  const sessions = PV.indexSessions(res.projectDir, {
     search: flags.search,
     since: flags.since,
     limit: Number.isFinite(limit) ? limit : undefined,
@@ -194,7 +220,7 @@ function cmdSessions(flags) {
 
   if (sessions.length === 0) {
     // Listing an empty thing is not an error — like `ls` in an empty directory.
-    const total = indexSessions(res.projectDir).length;
+    const total = PV.indexSessions(res.projectDir).length;
     if (total === 0) {
       process.stdout.write(`No sessions in this project yet.\n`);
       return;
@@ -204,28 +230,32 @@ function cmdSessions(flags) {
   }
 
   const projectName = res.projectPath ? path.basename(res.projectPath) : path.basename(res.projectDir);
-  process.stdout.write(`Project: ${projectName}\n`);
-  process.stdout.write(`Claude dir: ${tildify(res.projectDir)}\n\n`);
+  process.stdout.write(`Project: ${projectName}  [${PV.label}]\n`);
+  process.stdout.write(`${dirLabel()}: ${tildify(PV.id === "codex" ? res.projectRoot : res.projectDir)}\n\n`);
+
+  // Codex has no sub-agent transcripts, so that column would always read 0;
+  // show the model it ran instead, which is the useful distinguishing field.
+  const codex = PV.id === "codex";
 
   const rows = sessions.map((s) => [
     String(s.num),
     shortTime(s.lastActive),
     String(s.mainLoops),
-    String(s.subAgents),
+    codex ? truncate(s.model ?? "—", 14) : String(s.subAgents),
     truncate(s.firstPrompt ?? "(no typed prompt)", 64),
   ]);
 
   process.stdout.write(
-    table(["#", "Last active", "Loops", "Subs", "First prompt"], rows, {
-      align: ["right", "left", "right", "right", "left"],
+    table(["#", "Last active", "Loops", codex ? "Model" : "Subs", "First prompt"], rows, {
+      align: ["right", "left", "right", codex ? "left" : "right", "left"],
     }) + "\n"
   );
-  process.stdout.write(`\nPick by the # above:  claude-analyzer loops -s 2   (or just  claude-analyzer loops  for the latest)\n`);
+  process.stdout.write(`\nPick by the # above:  agent-analyzer loops -s 2   (or just  agent-analyzer loops  for the latest)\n`);
 }
 
 function cmdSummary(flags) {
   const { session } = mustSelect(flags);
-  const s = loadSession(session.file);
+  const s = PV.loadSession(session.file);
   const started = s.userPrompts[0]?.timestamp ?? s.main.turns[0]?.timestamp ?? null;
 
   if (flags.json) {
@@ -265,8 +295,8 @@ function cmdSummary(flags) {
 
 function cmdLoops(flags) {
   const { session } = mustSelect(flags);
-  const s = loadSession(session.file);
-  const report = buildLoopReport(s);
+  const s = PV.loadSession(session.file);
+  const report = PV.buildLoopReport(s);
 
   if (flags.json) {
     process.stdout.write(JSON.stringify(report, null, 2) + "\n");
@@ -334,7 +364,7 @@ function cmdLoops(flags) {
 
 function cmdTurns(flags) {
   const { session } = mustSelect(flags);
-  const s = loadSession(session.file);
+  const s = PV.loadSession(session.file);
   const agent = agentOf(flags, "main");
   const index = getAgentIndex(s, agent);
   if (!index) failUnknownAgent(s, agent, session.sessionId);
@@ -401,7 +431,7 @@ function cmdTurns(flags) {
 
 function cmdSpawns(flags) {
   const { session } = mustSelect(flags);
-  const s = loadSession(session.file);
+  const s = PV.loadSession(session.file);
 
   const data = s.spawns.map((sp) => {
     const sub = sp.linkedAgent?.agentId
@@ -445,18 +475,18 @@ function cmdSpawns(flags) {
   });
 
   process.stdout.write(blocks.join("\n\n") + "\n");
-  process.stdout.write(`\nDrill in:  claude-analyzer context 1 -a ${data[0].handle ?? "s1"}   (its first loop)\n`);
+  process.stdout.write(`\nDrill in:  agent-analyzer context 1 -a ${data[0].handle ?? "s1"}   (its first loop)\n`);
 }
 
 function cmdPrompts(flags) {
   const { session } = mustSelect(flags);
-  let prompts = extractPrompts(session.file);
+  let prompts = PV.extractPrompts(session.file);
 
   if (flags.segment !== undefined) {
     const n = Number(flags.segment);
     prompts = prompts.filter((p) => p.segment === n);
     if (prompts.length === 0) {
-      process.stderr.write(`Error: Segment ${flags.segment} not found.\n\n  Run: claude-analyzer --session ${session.sessionId.slice(0, 8)} prompts\n`);
+      process.stderr.write(`Error: Segment ${flags.segment} not found.\n\n  Run: agent-analyzer --session ${session.sessionId.slice(0, 8)} prompts\n`);
       process.exit(1);
     }
   }
@@ -481,8 +511,8 @@ function cmdPrompts(flags) {
 
 function cmdTree(flags) {
   const { session } = mustSelect(flags);
-  const s = loadSession(session.file);
-  const report = buildLoopReport(s);
+  const s = PV.loadSession(session.file);
+  const report = PV.buildLoopReport(s);
 
   // Group spawns by the main turn that launched them.
   const byTurn = new Map();
@@ -538,7 +568,7 @@ function cmdTree(flags) {
   });
   if (turns.length === 0) out.push("(no sub-agents spawned)");
   process.stdout.write(out.join("\n") + "\n");
-  if (turns.length) process.stdout.write(`\nDrill in:  claude-analyzer loops -a s1   ·   claude-analyzer context 1 -a s1\n`);
+  if (turns.length) process.stdout.write(`\nDrill in:  agent-analyzer loops -a s1   ·   agent-analyzer context 1 -a s1\n`);
 }
 
 /** Human chars: 2765 → "2.7k chars". */
@@ -551,13 +581,13 @@ function loadContext(flags, positionals, mode) {
   const turnArg = positionals[1];
   const turn = Number(turnArg);
   if (turnArg === undefined || !Number.isInteger(turn)) {
-    process.stderr.write(`Error: This command needs a turn number.\n\n  Try: claude-analyzer --session <id> ${positionals[0]} 1\n`);
+    process.stderr.write(`Error: This command needs a turn number.\n\n  Try: agent-analyzer --session <id> ${positionals[0]} 1\n`);
     process.exit(1);
   }
   const { session } = mustSelect(flags);
-  const s = loadSession(session.file);
+  const s = PV.loadSession(session.file);
   const agent = agentOf(flags, "main");
-  const result = getContext(s, turn, agent, mode);
+  const result = PV.getContext(s, turn, agent, mode);
 
   if (result.error) {
     if (/Unknown agent/.test(result.error)) {
@@ -567,7 +597,7 @@ function loadContext(flags, positionals, mode) {
       `Error: Turn ${turn} not found.\n\n` +
         `  Agent: ${agent}\n` +
         `  Max turn: ${result.maxTurn}\n` +
-        `  Try: claude-analyzer --session ${session.sessionId.slice(0, 8)} turns\n`
+        `  Try: agent-analyzer --session ${session.sessionId.slice(0, 8)} turns\n`
     );
     process.exit(1);
   }
@@ -641,6 +671,7 @@ async function cmdServe(flags) {
   const port = flags.port !== undefined ? Number(flags.port) : 4500;
 
   const { url } = await serve({
+    provider: PV.id,
     projectDir: res.projectDir,
     projectName,
     port: Number.isFinite(port) ? port : 4500,
@@ -648,8 +679,8 @@ async function cmdServe(flags) {
   });
 
   process.stdout.write(
-    `claude-analyzer serve — ${projectName}\n` +
-      `  ${res.sessions} session${res.sessions === 1 ? "" : "s"} · ${tildify(res.projectDir)}\n\n` +
+    `agent-analyzer serve — ${projectName}  [${PV.label}]\n` +
+      `  ${res.sessions} session${res.sessions === 1 ? "" : "s"} · ${tildify(PV.id === "codex" ? res.projectRoot : res.projectDir)}\n\n` +
       `  Open:  ${url}\n` +
       (flags["no-open"] ? "" : `  (opening in your default browser…)\n`) +
       `\nPress Ctrl-C to stop.\n`
@@ -661,28 +692,33 @@ async function cmdServe(flags) {
 
 function printUsage() {
   process.stdout.write(
-    `claude-analyzer — Claude Session Analyzer\n` +
-      `Review Claude Code sessions for the project in your current folder.\n\n` +
+    `agent-analyzer — Agent Session Analyzer\n` +
+      `Review Claude Code (default) or Codex sessions for the project in your current folder.\n\n` +
+      `Pick the agent whose sessions you want to read:\n` +
+      `  agent-analyzer serve             Claude Code sessions (default)\n` +
+      `  agent-analyzer --codex serve     Codex sessions (~/.codex/sessions)\n` +
+      `  agent-analyzer --claude serve    Claude Code, stated explicitly\n\n` +
       `Common commands (operate on the latest session by default):\n` +
-      `  claude-analyzer                   List sessions here (same as 'claude-analyzer ls')\n` +
-      `  claude-analyzer ls                List sessions, newest first, numbered 1,2,3…\n` +
-      `  claude-analyzer summary           Overview of the latest session\n` +
-      `  claude-analyzer loops             How many LLM loops it ran\n` +
-      `  claude-analyzer turns             Per-turn table (model, stop reason, tools)\n` +
-      `  claude-analyzer tree              Session as a tree: main + sub-agents it spawned\n` +
-      `  claude-analyzer spawns            Sub-agents it launched (task given → answer returned)\n` +
-      `  claude-analyzer prompts           Your messages to it (typed + queued)\n` +
-      `  claude-analyzer context <turn>    What the model saw before a turn + its reply\n` +
-      `  claude-analyzer serve             Open a web UI to click through sessions visually\n\n` +
+      `  agent-analyzer                   List sessions here (same as 'agent-analyzer ls')\n` +
+      `  agent-analyzer ls                List sessions, newest first, numbered 1,2,3…\n` +
+      `  agent-analyzer summary           Overview of the latest session\n` +
+      `  agent-analyzer loops             How many LLM loops it ran\n` +
+      `  agent-analyzer turns             Per-turn table (model, stop reason, tools)\n` +
+      `  agent-analyzer tree              Session as a tree: main + sub-agents it spawned\n` +
+      `  agent-analyzer spawns            Sub-agents it launched (task given → answer returned)\n` +
+      `  agent-analyzer prompts           Your messages to it (typed + queued)\n` +
+      `  agent-analyzer context <turn>    What the model saw before a turn + its reply\n` +
+      `  agent-analyzer serve             Open a web UI to click through sessions visually\n\n` +
       `Pick a different session with -s, or drill into a sub-agent with -a:\n` +
-      `  claude-analyzer loops -s 3        Loops of session #3 (number from 'claude-analyzer ls')\n` +
-      `  claude-analyzer loops -a s1       Drill into sub-agent s1 (handle from 'claude-analyzer tree'/'spawns')\n` +
-      `  claude-analyzer context 5 -a s1   Turn 5 of sub-agent s1\n` +
-      `  claude-analyzer turns --tokens    Per-loop context size — watch for context rot\n\n` +
+      `  agent-analyzer loops -s 3        Loops of session #3 (number from 'agent-analyzer ls')\n` +
+      `  agent-analyzer loops -a s1       Drill into sub-agent s1 (handle from 'agent-analyzer tree'/'spawns')\n` +
+      `  agent-analyzer context 5 -a s1   Turn 5 of sub-agent s1\n` +
+      `  agent-analyzer turns --tokens    Per-loop context size — watch for context rot\n\n` +
       `Advanced:\n` +
+      `  --claude / --codex    Which agent's sessions to read (default: --claude)\n` +
       `  export-prompt <turn>  Full cumulative prompt (stdout; --out FILE to write)\n` +
       `  serve [--port N]      Web UI for this project (--no-open to skip browser)\n` +
-      `  where                 Show how claude-analyzer found this project (debug)\n` +
+      `  where                 Show how agent-analyzer found this project (debug)\n` +
       `  -s, --session <n|id>  Select session by list number or UUID prefix\n` +
       `  -a, --agent main|s1|<id>  loops/turns/context: focus main or a sub-agent\n` +
       `  --project <path>      Use another repo instead of the current folder\n` +
@@ -695,8 +731,16 @@ function printUsage() {
       `  --json                Machine-readable output (for scripts)\n` +
       `  --help                Show this help\n` +
       `\nEnvironment:\n` +
+      `  AGENT_ANALYZER_PROVIDER=claude|codex         Default provider when no flag is given\n` +
       `  CLAUDE_ANALYZER_PROJECT_DIR=path  Use this Claude project folder, skip cwd lookup\n` +
-      `  CLAUDE_HOME=path                  Use this dir instead of ~/.claude\n`
+      `  CLAUDE_HOME=path                  Use this dir instead of ~/.claude\n` +
+      `  CODEX_ANALYZER_PROJECT_DIR=path   Use this project path for --codex, skip cwd lookup\n` +
+      `  CODEX_HOME=path                   Use this dir instead of ~/.codex\n` +
+      `\nNotes for --codex:\n` +
+      `  Codex stores sessions by DATE (~/.codex/sessions/YYYY/MM/DD), not by project;\n` +
+      `  they're matched to your folder via the cwd recorded in each session. Codex has\n` +
+      `  no sub-agent transcripts (so tree/spawns are empty) and its reasoning is\n` +
+      `  encrypted — you see its reasoning summaries instead.\n`
   );
 }
 
@@ -710,6 +754,19 @@ function main() {
     printUsage();
     process.exit(0);
   }
+
+  const picked = resolveProviderName(flags);
+  if (!picked.ok) {
+    if (picked.code === "CONFLICT") {
+      process.stderr.write(`Error: Pass either --claude or --codex, not both.\n`);
+    } else {
+      process.stderr.write(
+        `Error: Unknown provider: "${picked.value}"\n\n  Known: ${PROVIDER_IDS.join(", ")}\n`
+      );
+    }
+    process.exit(1);
+  }
+  PV = getProvider(picked.id);
 
   try {
     switch (command) {
@@ -753,11 +810,11 @@ function main() {
         });
         break;
       case undefined:
-        // Bare `claude-analyzer` lists the folder's sessions — the most common thing.
+        // Bare `agent-analyzer` lists the folder's sessions — the most common thing.
         cmdSessions(flags);
         break;
       default:
-        process.stderr.write(`Error: Unknown command: ${command}\n\nRun: claude-analyzer --help\n`);
+        process.stderr.write(`Error: Unknown command: ${command}\n\nRun: agent-analyzer --help\n`);
         process.exit(1);
     }
   } catch (err) {

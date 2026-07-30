@@ -1,4 +1,4 @@
-/* claude-analyzer session viewer — Dark IDE theme.
+/* agent-analyzer session viewer — Dark IDE theme.
    A calm, low-contrast surface with syntax-tinted accents so each kind of event
    (thinking, tools, results, errors, sub-agents) reads at a glance. */
 
@@ -58,6 +58,14 @@ body {
   color: var(--accent);
 }
 .brand::before { content: "◆ "; color: var(--sub); }
+/* Shown only when viewing a non-default provider (e.g. Codex), so it's obvious
+   whose logs are on screen. */
+.provider-badge {
+  margin-left: 6px; padding: 1px 6px; border-radius: 9px;
+  border: 1px solid var(--border-2);
+  font-size: 10px; font-weight: 600; letter-spacing: .4px;
+  text-transform: uppercase; color: var(--muted); vertical-align: 1px;
+}
 .project {
   margin-top: 3px; font-size: 12px; color: var(--muted);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
@@ -533,6 +541,106 @@ details.fold > summary .summary-extra { margin-left: auto; color: var(--faint); 
 .outline-sub { padding-left: 22px; }
 .outline-sub .li-title { color: var(--muted); font-size: 12px; }
 .outline-sub .li-num { color: var(--sub); }
+
+/* the prompt header stays pinned while its (possibly long) run of loops scrolls,
+   so you never lose track of which user message you're reading under */
+.turn-head { position: sticky; top: 0; z-index: 5; }
+
+/* the shared loop cursor — "you are here" */
+.loop.current::before {
+  background: var(--accent); border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 24%, transparent);
+}
+.loop.current > .loop-head .n { color: var(--accent); }
+.loop.current > .loop-head {
+  background: color-mix(in srgb, var(--accent) 7%, transparent);
+  border-radius: 6px;
+}
+
+/* drawer loop stepper */
+#drawer-nav { display: flex; align-items: center; gap: 8px; }
+#ctx-prev, #ctx-next {
+  background: var(--panel-2); border: 1px solid var(--border-2); color: var(--text);
+  width: 26px; height: 26px; border-radius: 7px; cursor: pointer;
+  font-family: var(--mono); font-size: 15px; line-height: 1; flex: none;
+  display: flex; align-items: center; justify-content: center;
+}
+#ctx-prev:hover:not(:disabled), #ctx-next:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+#ctx-prev:disabled, #ctx-next:disabled { opacity: .3; cursor: default; }
+#ctx-goto {
+  background: none; border: 1px solid var(--border); color: var(--muted);
+  font-family: var(--mono); font-size: 11px; padding: 3px 9px; border-radius: 999px; cursor: pointer;
+}
+#ctx-goto:hover { color: var(--accent); border-color: var(--border-2); }
+
+/* ── session HUD: vitals + map + filters (overview + filter layers) ──────────── */
+
+.hud {
+  flex: none; border-bottom: 1px solid var(--border);
+  background: linear-gradient(180deg, var(--panel) 0%, var(--bg) 100%);
+  padding: 10px var(--gutter) 11px;
+  display: flex; flex-direction: column; gap: 9px;
+}
+
+/* vitals — the grasp-it-first line */
+.vitals { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 18px; font-family: var(--mono); }
+.stat { display: inline-flex; align-items: baseline; gap: 5px; font-size: 12px; color: var(--faint); }
+.stat b { color: var(--text); font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.stat .stat-l { letter-spacing: .3px; }
+.stat.bad b { color: var(--err); }
+.stat.sub b { color: var(--sub); }
+
+/* the session map */
+.map-scroll { overflow-x: auto; overflow-y: hidden; }
+.map-strip {
+  display: flex; align-items: flex-end; gap: 2px;
+  height: 50px; padding-top: 6px; width: max-content; min-width: 100%;
+}
+.mcell {
+  width: 7px; flex: none; border-radius: 2px 2px 0 0; cursor: pointer;
+  background: var(--dim-tool, #356b83); position: relative;
+  transition: opacity .12s ease, transform .1s ease;
+}
+.mcell:hover { transform: scaleY(1.06); filter: brightness(1.25); }
+.mcell.k-tool { background: #356b83; }
+.mcell.k-err { background: var(--err); }
+.mcell.k-spawn { background: var(--sub); }
+.mcell.k-think { background: var(--think); }
+.mcell.spike { background: var(--tool); }
+.mcell.spike::after {
+  content: "▲"; position: absolute; top: -13px; left: 50%; transform: translateX(-50%);
+  color: var(--tool); font-size: 8px; line-height: 1;
+}
+.mcell.div { width: 1px; background: var(--border-2); align-self: stretch; margin: 0 3px; cursor: default; border-radius: 0; }
+.mcell.div:hover { transform: none; filter: none; }
+.mcell.dim { opacity: .16; }
+.mcell.cur { outline: 2px solid var(--accent); outline-offset: 1px; z-index: 1; }
+
+/* filters */
+.filterbar { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
+.fchip {
+  font-family: var(--mono); font-size: 12px; padding: 3px 10px; border-radius: 999px;
+  border: 1px solid var(--border-2); color: var(--muted); background: var(--panel-2);
+  cursor: pointer; white-space: nowrap; user-select: none; display: inline-flex; align-items: center; gap: 5px;
+}
+.fchip:hover { color: var(--text); }
+.fchip .fct { opacity: .6; font-variant-numeric: tabular-nums; }
+.fchip.on { background: var(--accent); color: var(--bg); border-color: var(--accent); font-weight: 600; }
+.fchip.on .fct { opacity: .8; }
+.fchip.err.on { background: var(--err); border-color: var(--err); color: var(--bg); }
+.fchip.sub.on { background: var(--sub); border-color: var(--sub); color: var(--bg); }
+.fchip.spike.on { background: var(--tool); border-color: var(--tool); color: var(--bg); }
+.fsearch {
+  flex: 1; min-width: 160px; font-family: var(--mono); font-size: 12px; color: var(--text);
+  background: var(--bg); border: 1px solid var(--border); border-radius: 999px; padding: 5px 13px;
+}
+.fsearch::placeholder { color: var(--faint); }
+.fsearch:focus { outline: none; border-color: var(--accent); }
+.fcount { font-family: var(--mono); font-size: 11px; color: var(--faint); white-space: nowrap; }
+
+/* filtered-out loops + turns collapse away */
+.loop.filtered-out { display: none; }
+.turn.filtered-out { display: none; }
 
 /* scrollbars */
 ::-webkit-scrollbar { width: 11px; height: 11px; }

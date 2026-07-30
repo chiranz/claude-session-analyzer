@@ -1,4 +1,4 @@
-/* claude-analyzer session viewer — client.
+/* agent-analyzer session viewer — client.
    Fetches the session list and per-session view from the local server, renders a
    single scrollable transcript per agent, and lets you drill into sub-agents.
    No framework: just fetch + DOM. */
@@ -14,11 +14,24 @@ const el = (tag, cls, text) => {
 const state = {
   sessions: [],
   sessionId: null,
+  // Which agent's logs we're viewing ("claude" | "codex") and what its format
+  // supports — set from /api/sessions, used to adapt labels and hide sections.
+  provider: "claude",
+  providerLabel: "Claude Code",
+  capabilities: { subagents: true, reasoning: "full", exactSystemPrompt: false },
   view: null, // current session payload
   agent: "main",
   groups: null, // prompt-rooted grouping of the main timeline
   spike: null,
+  cursor: null, // { agent, turn } — the shared "you are here" loop
+  filter: { facets: new Set(), tool: null, search: "" },
 };
+
+const BIG_CTX = 100000; // "ctx ≥ 100k" facet threshold
+
+function resetFilter() {
+  state.filter = { facets: new Set(), tool: null, search: "" };
+}
 
 // ── helpers ───────────────────────────────────────────────────────────────────
 
@@ -118,9 +131,23 @@ async function loadSessions() {
   const r = await fetch("/api/sessions");
   const data = await r.json();
   state.sessions = data.sessions;
+  state.provider = data.provider ?? "claude";
+  state.providerLabel = data.providerLabel ?? "Claude Code";
+  if (data.capabilities) state.capabilities = data.capabilities;
+
   $("#project-name").textContent = data.project ?? data.projectDir ?? "";
-  document.title = `claude-analyzer — ${data.project ?? "sessions"}`;
+  const badge = $("#provider-badge");
+  // Only badge the non-default provider, so the Claude view stays uncluttered.
+  badge.hidden = state.provider === "claude";
+  badge.textContent = state.providerLabel;
+  badge.title = `Reading ${state.providerLabel} sessions`;
+  document.title = `${state.providerLabel} — ${data.project ?? "sessions"}`;
   renderSessionList();
+}
+
+/** Codex encrypts its raw reasoning; what we can show are its summaries. */
+function reasoningLabel() {
+  return state.capabilities.reasoning === "summary" ? "reasoning summary" : "thinking";
 }
 
 async function openSession(sessionId) {
@@ -134,6 +161,8 @@ async function openSession(sessionId) {
   }
   state.view = data;
   state.agent = "main";
+  state.cursor = null;
+  resetFilter();
   renderAgents();
   renderSession();
 }
@@ -150,8 +179,9 @@ function renderSessionList() {
     main.appendChild(el("span", "li-num", "#" + s.num));
     main.appendChild(el("span", "li-title", s.firstPrompt || "(no typed prompt)"));
     li.appendChild(main);
-    const sub = el("div", "li-sub",
-      `${shortTime(s.lastActive)} · ${s.mainLoops} loops${s.subAgents ? ` · ${s.subAgents} sub` : ""}`);
+    // Codex never has sub-agents; show the model it ran there instead.
+    const tail = s.subAgents ? ` · ${s.subAgents} sub` : s.model ? ` · ${s.model}` : "";
+    const sub = el("div", "li-sub", `${shortTime(s.lastActive)} · ${s.mainLoops} loops${tail}`);
     li.appendChild(sub);
     li.onclick = () => openSession(s.sessionId);
     ul.appendChild(li);
@@ -334,6 +364,8 @@ function renderTopbar() {
 
 function switchAgent(id) {
   state.agent = id;
+  state.cursor = null;
+  resetFilter();
   renderAgents();
   renderSession();
   $("#stage").scrollTop = 0;
@@ -362,6 +394,257 @@ function computeSpike(steps) {
   return { maxJumpTurn, maxJump, deltas };
 }
 
+// ── session HUD: vitals + map + filters (the overview + filter layers) ─────────
+
+/** What kind of loop this is, for map colour and the error/spawn facets. */
+function loopKind(step) {
+  let hasErr = false, hasSpawn = false, hasTool = false;
+  for (const tc of step.toolCalls || []) {
+    hasTool = true;
+    if (tc.result?.isError) hasErr = true;
+    if (tc.spawnHandle && (tc.name === "Agent" || tc.name === "Task")) hasSpawn = true;
+  }
+  if (hasErr) return "err";
+  if (hasSpawn) return "spawn";
+  if (hasTool) return "tool";
+  return "think"; // reasoning / prose only
+}
+
+/** One-line summary of a loop, for the map cell's hover tooltip. */
+function loopSummary(step) {
+  const tc = (step.toolCalls || [])[0];
+  if (tc) {
+    const a = toolArg(tc.name, tc.input);
+    return `loop ${step.turn} · ${tc.name}${a ? " " + a.slice(0, 44) : ""}${tc.result?.isError ? " · error" : ""}`;
+  }
+  const t = (step.text || "").trim().split("\n")[0].slice(0, 54);
+  return `loop ${step.turn}${t ? " · " + t : ""}`;
+}
+
+/** Lower-cased searchable text for a loop (thinking + prose + tool i/o), cached. */
+function loopHaystack(step) {
+  if (step._hay != null) return step._hay;
+  let s = (step.thinking || []).join(" ") + " " + (step.text || "");
+  for (const tc of step.toolCalls || []) {
+    s += " " + tc.name + " " + JSON.stringify(tc.input || {}) + " " + (tc.result?.text || "");
+  }
+  step._hay = s.toLowerCase();
+  return step._hay;
+}
+
+function filterActive() {
+  const f = state.filter;
+  return f.facets.size > 0 || !!f.tool || f.search.trim().length > 0;
+}
+
+/** Does a loop pass the current facets (OR) · tool · search (all AND'd)? */
+function loopMatches(step) {
+  const f = state.filter;
+  if (f.facets.size) {
+    const k = loopKind(step);
+    let hit = false;
+    if (f.facets.has("err") && k === "err") hit = true;
+    if (f.facets.has("spawn") && k === "spawn") hit = true;
+    if (f.facets.has("spike") && state.spike?.maxJumpTurn === step.turn) hit = true;
+    if (f.facets.has("bigctx") && ctxIn(step.usage) >= BIG_CTX) hit = true;
+    if (!hit) return false;
+  }
+  if (f.tool && !(step.toolCalls || []).some((tc) => tc.name === f.tool)) return false;
+  if (f.search.trim() && !loopHaystack(step).includes(f.search.trim().toLowerCase())) return false;
+  return true;
+}
+
+/** Aggregate vitals + facet counts for the current agent's timeline. */
+function computeVitals(steps) {
+  const v = { loops: steps.length, tools: 0, errors: 0, spawns: 0, peakCtx: 0, byTool: new Map() };
+  for (const s of steps) {
+    v.peakCtx = Math.max(v.peakCtx, ctxIn(s.usage));
+    for (const tc of s.toolCalls || []) {
+      v.tools++;
+      v.byTool.set(tc.name, (v.byTool.get(tc.name) || 0) + 1);
+      if (tc.result?.isError) v.errors++;
+      if (tc.spawnHandle && (tc.name === "Agent" || tc.name === "Task")) v.spawns++;
+    }
+  }
+  v.bigctx = steps.filter((s) => ctxIn(s.usage) >= BIG_CTX).length;
+  v.spikes = state.spike?.maxJumpTurn ? 1 : 0;
+  return v;
+}
+
+/** Build the whole HUD for the current agent. */
+function renderHud(steps) {
+  const hud = $("#hud");
+  hud.hidden = false;
+  hud.innerHTML = "";
+  const v = computeVitals(steps);
+
+  // Vitals: the "grasp it before scrolling" line.
+  const vitals = el("div", "vitals");
+  const stat = (label, val, cls) => {
+    const s = el("span", "stat" + (cls ? " " + cls : ""));
+    s.appendChild(el("b", null, String(val)));
+    s.appendChild(el("span", "stat-l", label));
+    return s;
+  };
+  vitals.appendChild(stat("loops", v.loops));
+  vitals.appendChild(stat("peak ctx", ktok(v.peakCtx)));
+  vitals.appendChild(stat("tool calls", v.tools));
+  if (v.errors) vitals.appendChild(stat(v.errors === 1 ? "error" : "errors", v.errors, "bad"));
+  if (v.spawns) vitals.appendChild(stat(v.spawns === 1 ? "sub-agent" : "sub-agents", v.spawns, "sub"));
+  hud.appendChild(vitals);
+
+  // The map: the star — one cell per loop, height = ctx, colour = kind.
+  hud.appendChild(buildMap(steps));
+
+  // Filters: facet chips + tool chips + search.
+  hud.appendChild(buildFilters(v));
+}
+
+/** The session map: a per-loop strip, grouped by prompt, that is both overview
+ *  and navigation. Height encodes context size; colour encodes what happened. */
+function buildMap(steps) {
+  const maxCtx = Math.max(1, ...steps.map((s) => ctxIn(s.usage)));
+  const scroll = el("div", "map-scroll");
+  const strip = el("div", "map-strip");
+
+  // For main, insert a divider at each new prompt boundary.
+  const boundary = new Set();
+  if (state.agent === "main" && state.groups) {
+    for (const g of state.groups) if (g.seg) boundary.add(g.steps[0]?.turn);
+  }
+
+  let first = true;
+  for (const s of steps) {
+    if (boundary.has(s.turn) && !first) strip.appendChild(el("div", "mcell div"));
+    first = false;
+    const kind = loopKind(s);
+    const isSpike = state.spike?.maxJumpTurn === s.turn;
+    const cell = el("div", "mcell k-" + kind + (isSpike ? " spike" : ""));
+    cell.dataset.turn = s.turn;
+    cell.style.height = 6 + Math.round((ctxIn(s.usage) / maxCtx) * 42) + "px";
+    cell.title = loopSummary(s) + " · " + ktok(ctxIn(s.usage)) + " ctx";
+    cell.onclick = () => setCursor(state.agent, s.turn);
+    strip.appendChild(cell);
+  }
+  scroll.appendChild(strip);
+  return scroll;
+}
+
+function buildFilters(v) {
+  const bar = el("div", "filterbar");
+  const f = state.filter;
+
+  const chip = (key, label, count, cls) => {
+    const c = el("span", "fchip" + (cls ? " " + cls : "") + (f.facets.has(key) ? " on" : ""));
+    c.dataset.facet = key;
+    c.appendChild(el("span", null, label));
+    if (count != null) c.appendChild(el("span", "fct", String(count)));
+    c.onclick = () => {
+      if (f.facets.has(key)) f.facets.delete(key);
+      else f.facets.add(key);
+      applyFilter();
+    };
+    return c;
+  };
+
+  const all = el("span", "fchip all" + (filterActive() ? "" : " on"));
+  all.appendChild(el("span", null, "All"));
+  all.appendChild(el("span", "fct", String(v.loops)));
+  all.onclick = () => { resetFilter(); renderSession(); };
+  bar.appendChild(all);
+
+  if (v.errors) bar.appendChild(chip("err", "Errors", v.errors, "err"));
+  if (v.spawns) bar.appendChild(chip("spawn", "Spawns", v.spawns, "sub"));
+  if (v.spikes) bar.appendChild(chip("spike", "Spike", v.spikes, "spike"));
+  if (v.bigctx) bar.appendChild(chip("bigctx", "ctx ≥ " + ktok(BIG_CTX), v.bigctx));
+
+  // Top tools as single-select chips.
+  const tools = [...v.byTool.entries()].sort((a, b) => b[1] - a[1]).slice(0, 4);
+  for (const [name, n] of tools) {
+    const c = el("span", "fchip tool" + (f.tool === name ? " on" : ""));
+    c.dataset.tool = name;
+    c.appendChild(el("span", null, name));
+    c.appendChild(el("span", "fct", String(n)));
+    c.onclick = () => { f.tool = f.tool === name ? null : name; applyFilter(); };
+    bar.appendChild(c);
+  }
+
+  const search = el("input", "fsearch");
+  search.type = "search";
+  search.placeholder = `⌕ search ${reasoningLabel()} · prose · tool i/o…`;
+  search.value = f.search;
+  search.oninput = () => { f.search = search.value; applyFilter(); };
+  bar.appendChild(search);
+
+  const count = el("span", "fcount");
+  count.id = "filter-count";
+  bar.appendChild(count);
+
+  return bar;
+}
+
+/** Apply the active filter to the transcript + map: hide non-matching loops,
+ *  hide empty turns, dim the map, and report how many loops are showing. */
+function applyFilter() {
+  const agent = state.agent;
+  const steps = state.view?.transcripts?.[agent] ?? [];
+  const active = filterActive();
+  let shown = 0;
+
+  for (const s of steps) {
+    const node = document.getElementById(loopDomId(agent, s.turn));
+    if (!node) continue;
+    const ok = !active || loopMatches(s);
+    node.classList.toggle("filtered-out", !ok);
+    if (ok) shown++;
+  }
+
+  if (agent === "main" && state.groups) {
+    for (const g of state.groups) {
+      const any = g.steps.some((s) => !active || loopMatches(s));
+      const sec = document.getElementById(g.seg ? "turn-" + g.seg.segment : "turn-pre");
+      if (!sec) continue;
+      sec.classList.toggle("filtered-out", active && !any);
+      if (active && any) sec.querySelector("details.turn-fold")?.setAttribute("open", "");
+    }
+  }
+
+  // Dim non-matching map cells.
+  document.querySelectorAll("#hud .mcell").forEach((cell) => {
+    if (!cell.dataset.turn) return;
+    const s = steps.find((x) => x.turn === Number(cell.dataset.turn));
+    cell.classList.toggle("dim", active && s && !loopMatches(s));
+  });
+
+  updateMapCursor();
+  syncFilterChips();
+  const info = $("#filter-count");
+  if (info) info.textContent = active ? `showing ${shown} of ${steps.length}` : "";
+}
+
+/** Refresh chip active states in place (applyFilter doesn't rebuild the bar, so
+ *  chips wouldn't otherwise reflect a toggle — and search would lose focus). */
+function syncFilterChips() {
+  const f = state.filter;
+  const all = document.querySelector("#hud .fchip.all");
+  if (all) all.classList.toggle("on", !filterActive());
+  document.querySelectorAll("#hud .fchip[data-facet]").forEach((c) => {
+    c.classList.toggle("on", f.facets.has(c.dataset.facet));
+  });
+  document.querySelectorAll("#hud .fchip[data-tool]").forEach((c) => {
+    c.classList.toggle("on", f.tool === c.dataset.tool);
+  });
+}
+
+/** Keep the map's highlighted cell in sync with the shared loop cursor. */
+function updateMapCursor() {
+  document.querySelectorAll("#hud .mcell.cur").forEach((c) => c.classList.remove("cur"));
+  if (state.cursor && state.cursor.agent === state.agent) {
+    const cell = document.querySelector(`#hud .mcell[data-turn="${state.cursor.turn}"]`);
+    if (cell) cell.classList.add("cur");
+  }
+}
+
 function renderSession() {
   const agent = state.agent;
   const steps = state.view.transcripts[agent] ?? [];
@@ -376,6 +659,7 @@ function renderSession() {
   const wrap = el("div", "transcript");
 
   if (!steps.length) {
+    $("#hud").hidden = true;
     wrap.appendChild(el("div", "empty", "No loops recorded for this agent."));
     stage.appendChild(wrap);
     return;
@@ -394,6 +678,8 @@ function renderSession() {
     wrap.appendChild(spine);
   }
   stage.appendChild(wrap);
+  renderHud(steps);
+  applyFilter();
   setupScrollSpy();
 }
 
@@ -403,7 +689,9 @@ function turnSection(g) {
   sec.id = g.seg ? "turn-" + g.seg.segment : "turn-pre";
 
   const details = el("details", "turn-fold");
-  details.open = true;
+  // Collapsed by default: a session opens as a scannable list of prompts; expand
+  // a turn (or jump/step into it) to reveal its loops. Jumps auto-open the target.
+  details.open = false;
 
   const summary = el("summary", "turn-head" + (g.seg?.kind === "queued" ? " queued" : ""));
   summary.appendChild(el("span", "twist", "▾"));
@@ -488,7 +776,10 @@ function loopCard(step, opts = {}) {
   if (ctx) right.appendChild(el("span", "ctx", ktok(ctx) + " ctx"));
   right.appendChild(el("span", "open-ctx", "context ⛶"));
   head.appendChild(right);
-  head.onclick = () => openContext(step.turn, ctxState.mode, agentId);
+  head.onclick = () => {
+    setCursor(agentId, step.turn, { scroll: false });
+    openContext(step.turn, ctxState.mode, agentId);
+  };
   card.appendChild(head);
 
   const bodyWrap = el("div", "loop-content");
@@ -505,7 +796,7 @@ function loopCard(step, opts = {}) {
   if (step.thinking.length) {
     const pre = el("pre", null, step.thinking.join("\n\n"));
     bodyWrap.appendChild(fold({
-      cls: "thinking", tag: "thinking", title: "",
+      cls: "thinking", tag: reasoningLabel(), title: "",
       extra: bytesLabel(step.thinking.join("").length), bodyNode: pre,
     }));
   }
@@ -615,7 +906,7 @@ function toolCard(tc) {
 
 // ── context drawer ────────────────────────────────────────────────────────────
 // Clicking a loop opens the full cumulative prompt the model saw before it — the
-// web analogue of `claude-analyzer context <turn> --mode full`.
+// web analogue of `agent-analyzer context <turn> --mode full`.
 
 const ctxState = { turn: null, mode: "full", agent: "main" };
 
@@ -631,8 +922,13 @@ function ensureDrawer() {
   drawer.id = "drawer";
   drawer.innerHTML =
     `<header id="drawer-head">
-       <div id="drawer-title"></div>
+       <div id="drawer-nav">
+         <button id="ctx-prev" title="Previous loop (←)">‹</button>
+         <div id="drawer-title"></div>
+         <button id="ctx-next" title="Next loop (→)">›</button>
+       </div>
        <div id="drawer-modes"></div>
+       <button id="ctx-goto" title="Show this loop in the transcript">⤴ transcript</button>
        <button id="drawer-close" title="Close (Esc)">✕</button>
      </header>
      <div id="drawer-meta"></div>
@@ -641,10 +937,83 @@ function ensureDrawer() {
   document.body.appendChild(backdrop);
   document.body.appendChild(drawer);
   drawer.querySelector("#drawer-close").onclick = closeContext;
-  document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") closeContext();
-  });
+  drawer.querySelector("#ctx-prev").onclick = () => stepContext(-1);
+  drawer.querySelector("#ctx-next").onclick = () => stepContext(1);
+  drawer.querySelector("#ctx-goto").onclick = () => {
+    const { turn, agent } = ctxState;
+    closeContext();
+    if (agent !== state.agent) switchAgent(agent);
+    requestAnimationFrame(() => setCursor(agent, turn));
+  };
   return drawer;
+}
+
+/** Ordered loop numbers for one agent's timeline. */
+function agentTurns(agent) {
+  return (state.view?.transcripts?.[agent] ?? []).map((s) => s.turn);
+}
+
+function drawerIsOpen() {
+  return document.getElementById("drawer")?.classList.contains("open") === true;
+}
+
+/** Step the open drawer to the adjacent loop (keeping mode + agent). */
+function stepContext(dir) {
+  const turns = agentTurns(ctxState.agent);
+  const next = turns[turns.indexOf(ctxState.turn) + dir];
+  if (next == null) return;
+  setCursor(ctxState.agent, next, { scroll: false });
+  openContext(next, ctxState.mode, ctxState.agent);
+}
+
+/** Enable/disable the drawer's prev/next controls at the timeline ends. */
+function renderDrawerNav() {
+  const prev = document.getElementById("ctx-prev");
+  const next = document.getElementById("ctx-next");
+  if (!prev || !next) return;
+  const turns = agentTurns(ctxState.agent);
+  const i = turns.indexOf(ctxState.turn);
+  prev.disabled = i <= 0;
+  next.disabled = i < 0 || i >= turns.length - 1;
+}
+
+// ── the shared loop cursor ────────────────────────────────────────────────────
+
+/** Move the cursor to a specific loop: highlight it, open its turn, reveal it. */
+function setCursor(agent, turn, { scroll = true } = {}) {
+  document.querySelectorAll(".loop.current").forEach((n) => n.classList.remove("current"));
+  state.cursor = { agent, turn };
+  if (agent === "main" && state.groups) {
+    const g = state.groups.find((grp) => grp.steps.some((s) => s.turn === turn));
+    if (g) {
+      const secId = g.seg ? "turn-" + g.seg.segment : "turn-pre";
+      document.getElementById(secId)?.querySelector("details.turn-fold")?.setAttribute("open", "");
+    }
+  }
+  const node = document.getElementById(loopDomId(agent, turn));
+  if (node) {
+    node.classList.add("current");
+    if (scroll) node.scrollIntoView({ block: "center" });
+  }
+  updateMapCursor();
+}
+
+/**
+ * Keyboard model, deliberately minimal to avoid clashing with browser/Vim-style
+ * extensions: only the ← / → arrows step the open context drawer, and Esc closes
+ * it. Everything else is click-driven (loop headers, the ‹ › buttons, the outline).
+ */
+function setupKeys() {
+  document.addEventListener("keydown", (e) => {
+    if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+    const tag = (e.target.tagName || "").toLowerCase();
+    if (tag === "input" || tag === "textarea") return;
+    if (!drawerIsOpen()) return; // never intercept keys while just reading the transcript
+
+    if (e.key === "Escape") { closeContext(); return; }
+    if (e.key === "ArrowLeft") { e.preventDefault(); stepContext(-1); }
+    else if (e.key === "ArrowRight") { e.preventDefault(); stepContext(1); }
+  });
 }
 
 function closeContext() {
@@ -653,6 +1022,8 @@ function closeContext() {
   const backdrop = document.getElementById("drawer-backdrop");
   if (backdrop) backdrop.classList.remove("open");
   document.body.classList.remove("drawer-open");
+  // Return focus to the page so keyboard loop-stepping resumes immediately.
+  if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
 }
 
 async function openContext(turn, mode = ctxState.mode, agent = state.agent) {
@@ -667,6 +1038,7 @@ async function openContext(turn, mode = ctxState.mode, agent = state.agent) {
   $("#drawer-title").innerHTML = `<span class="dt-kind">${mode === "delta" ? "delta" : "full context"}</span> · loop ${turn} · ${esc(agent)}`;
   $("#drawer-body").innerHTML = `<div class="drawer-loading">Loading…</div>`;
   renderDrawerModes();
+  renderDrawerNav();
 
   try {
     const q = new URLSearchParams({ id: state.sessionId, agent, turn: String(turn), mode });
@@ -789,6 +1161,7 @@ function renderContext(data) {
 
 // ── boot ────────────────────────────────────────────────────────────────────
 
+setupKeys();
 loadSessions().catch((err) => {
   $("#stage").innerHTML = `<div class="empty"><p>Failed to load: ${esc(err.message)}</p></div>`;
 });

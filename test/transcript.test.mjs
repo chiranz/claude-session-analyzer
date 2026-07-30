@@ -13,7 +13,7 @@ const TU1 = "toolu_sub1";
 const TU_READ = "toolu_read";
 
 function buildFixture() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "csa-transcript-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "asa-transcript-"));
   const sessionId = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
 
   const main = [

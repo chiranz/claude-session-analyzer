@@ -2,8 +2,7 @@
  * Loads a Claude Code session JSONL into an indexed model: main-agent turns,
  * sub-agent sidechains, spawn links, and per-turn delta/full prompts.
  *
- * Extracted verbatim (behavior-preserving) from the original
- * claude-session-analyzer.mjs. Pure functions — paths in, data out.
+ * Pure functions — paths in, data out.
  */
 
 import fs from "node:fs";
@@ -303,6 +302,7 @@ export function loadSession(sessionJsonlPath) {
     .map((e) => ({ timestamp: e.timestamp, content: truncate(e.content, 160) }));
 
   return {
+    provider: "claude",
     sessionId,
     sessionPath: abs,
     main,
@@ -321,8 +321,15 @@ export function loadSession(sessionJsonlPath) {
  * The CLI truncates for display unless --full is passed.
  */
 export function extractPrompts(sessionJsonlPath) {
-  const events = readJsonl(path.resolve(sessionJsonlPath));
+  return extractPromptsFromEvents(readJsonl(path.resolve(sessionJsonlPath)));
+}
 
+/**
+ * Same as extractPrompts but for events already in memory. Codex sessions are
+ * translated into this event shape rather than read from a Claude JSONL, so
+ * they reuse this directly instead of re-reading the file.
+ */
+export function extractPromptsFromEvents(events) {
   const typed = events
     .filter(
       (e) =>
@@ -381,7 +388,9 @@ export function getContext(session, turnNum, agentLabel = "main", mode = "full")
   }
 
   const turn = index.turns[turnNum - 1];
-  const fullPrompt = buildFullPromptForTurn(turn, index.byUuid);
+  const fullPrompt = buildFullPromptForTurn(turn, index.byUuid, {
+    provider: session.provider ?? "claude",
+  });
 
   const base = {
     agent: agentLabel,

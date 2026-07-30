@@ -8,7 +8,7 @@ import { selectSession, indexSessions } from "../scripts/lib/session-index.mjs";
 
 /** Project dir with sessions whose ids and last-active times we control. */
 function makeProject(sessions) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "csa-sel-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "asa-sel-"));
   for (const [id, ts] of Object.entries(sessions)) {
     const e = { type: "user", promptSource: "typed", message: { content: "hi" }, timestamp: ts };
     fs.writeFileSync(path.join(dir, `${id}.jsonl`), JSON.stringify(e) + "\n");
@@ -86,7 +86,7 @@ test("ambiguous prefix → AMBIGUOUS_SESSION", () => {
 });
 
 test("empty project → NO_SESSIONS", () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "csa-sel-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "asa-sel-"));
   const sel = selectSession(dir, { latest: true });
   assert.equal(sel.ok, false);
   assert.equal(sel.code, "NO_SESSIONS");

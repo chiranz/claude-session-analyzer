@@ -2,7 +2,6 @@
  * Loop counting: how many LLM calls (one requestId = one loop) the main agent
  * and each sub-agent made, segmented by user message / queued notification.
  *
- * Extracted verbatim (behavior-preserving) from claude-session-analyzer.mjs.
  * Operates on a session object from session-loader's loadSession().
  */
 
